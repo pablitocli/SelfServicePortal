@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Self-Service Portal</title>
+  <link rel="stylesheet" href="assets/portal.css">
+  <link rel="stylesheet" href="next-app/app.css">
+  <script src="assets/theme.js"></script>
+</head>
+<body>
+  <!-- Interface 3.0. The page is served at <basePath>/next (no slash at the end), so api/, assets/ and next-app/ resolve
+       under the base path and #/... links stay on this page. Source: frontend/. -->
+  <div id="root"></div>
+
+  <!-- Elements that web/assets/app.js and branding.js write to. The new shell reads the user and the counts from here. -->
+  <div id="compat" hidden>
+    <nav id="nav">
+      <a data-route="approvals" data-role="Approver"><span class="hidden" id="approvalCount">0</span></a>
+      <a data-route="admin" data-perm="any"></a>
+    </nav>
+    <span id="userName"></span><span id="userRoles"></span><span id="portalVersion"></span>
+    <button id="signOut" type="button"></button>
+    <div id="app"></div>
+  </div>
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="assets/vendor/qrcode.js"></script>
+  <script src="assets/branding.js"></script>
+  <script src="assets/admin.js"></script>
+  <script src="assets/migration.js"></script>
+  <script src="assets/rca.js"></script>
+  <script src="assets/app.js"></script>
+  <script type="module" src="next-app/app.js"></script>
+</body>
+</html>

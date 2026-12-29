@@ -1,0 +1,197 @@
+{
+  "rules": [
+    {
+      "id": "veeam-vss",
+      "title": "Backup failed in VSS (application-aware processing)",
+      "role": "cause",
+      "severity": "WARN",
+      "categories": [
+        "backup"
+      ],
+      "sources": [
+        "veeam",
+        "windows"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "veeam"
+          ],
+          "match": "VSSControl|VSS_WS_FAILED|shadow copy of the volumes|failed to (freeze|create (vss )?snapshot)|unfreeze error"
+        }
+      ],
+      "confirm": [
+        {
+          "source": [
+            "windows"
+          ],
+          "provider": "^(VSS|volsnap)$",
+          "label": "VSS errors in Windows at the same time",
+          "withinMinutes": 15
+        }
+      ],
+      "exclude": [],
+      "weak": false,
+      "explain": "Windows did not complete the shadow copy, so Veeam could not take a consistent backup.",
+      "actions": [
+        "Run \"vssadmin list writers\" on the server and look for a writer in a failed state.",
+        "Check the Application log for VSS events at the time of the job.",
+        "Check whether there is a pending restart."
+      ],
+      "ask": [
+        "veeam",
+        "win"
+      ],
+      "references": [
+        "veeam-kb1697",
+        "veeam-kb1377"
+      ]
+    },
+    {
+      "id": "veeam-nfc",
+      "title": "Veeam could not reach the ESXi host (NFC)",
+      "role": "cause",
+      "severity": "WARN",
+      "categories": [
+        "backup"
+      ],
+      "sources": [
+        "veeam"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "veeam"
+          ],
+          "match": "NFC storage connection is unavailable|failed to create NFC (down|up)load stream"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "The proxy could not open the connection to the ESXi host. The usual reasons are DNS, port 902, permissions or a file lock.",
+      "actions": [
+        "From the proxy, resolve the ESXi host name and test port 902.",
+        "Try another proxy to isolate the problem."
+      ],
+      "ask": [
+        "veeam"
+      ],
+      "references": [
+        "veeam-kb1198",
+        "broadcom-434160"
+      ]
+    },
+    {
+      "id": "veeam-vddk",
+      "title": "Veeam could not open the VM disk (VDDK)",
+      "role": "cause",
+      "severity": "WARN",
+      "categories": [
+        "backup"
+      ],
+      "sources": [
+        "veeam"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "veeam"
+          ],
+          "match": "failed to open VDDK disk"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "A generic error when opening the disk. The line before it in the job log gives the real reason.",
+      "actions": [
+        "Check name resolution between proxy, vCenter and ESXi hosts.",
+        "Look for other processes that keep the disk locked."
+      ],
+      "ask": [
+        "veeam",
+        "vcenter"
+      ],
+      "references": [
+        "broadcom-424240",
+        "veeam-kb1198"
+      ]
+    },
+    {
+      "id": "veeam-datastore-space",
+      "title": "Backup skipped: datastore almost full",
+      "role": "cause",
+      "severity": "WARN",
+      "categories": [
+        "backup",
+        "storage"
+      ],
+      "sources": [
+        "veeam"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "veeam"
+          ],
+          "match": "(insufficient free|getting low on free|not enough) .{0,20}(disk )?space"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "Veeam does not create a snapshot when free space is under the configured limit, to avoid filling the datastore.",
+      "actions": [
+        "Free space or extend the datastore; look for old snapshots.",
+        "Do not lower the limit as a permanent solution."
+      ],
+      "ask": [
+        "veeam",
+        "vcenter"
+      ],
+      "references": [
+        "veeam-kb4379"
+      ]
+    },
+    {
+      "id": "veeam-stuck-disk",
+      "title": "A disk stayed attached to the proxy, or the snapshot was not removed",
+      "role": "cause",
+      "severity": "WARN",
+      "categories": [
+        "backup",
+        "storage"
+      ],
+      "sources": [
+        "veeam",
+        "vcenter"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "veeam",
+            "vcenter"
+          ],
+          "match": "consolidat\\w* (is )?(needed|required|failed)|unable to access file .{0,80}locked|disks? consolidation"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "An interrupted job can leave the VM disk attached to the proxy, which blocks the removal of the snapshot.",
+      "actions": [
+        "Check the proxy settings for disks that belong to other VMs. Detach them, never delete them from the datastore.",
+        "Then consolidate the VM."
+      ],
+      "ask": [
+        "veeam",
+        "vcenter"
+      ],
+      "references": [
+        "veeam-kb1775",
+        "veeam-kb1790"
+      ]
+    }
+  ]
+}

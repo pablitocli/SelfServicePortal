@@ -1,0 +1,46 @@
+{
+  "ask": {
+    "win": {
+      "source": "windows",
+      "what": "Windows events of the affected servers",
+      "where": "each affected Windows server (PowerShell as administrator)",
+      "command": "Get-WinEvent -FilterHashtable @{LogName='System','Application'; StartTime=[datetime]'{isoStart}'; EndTime=[datetime]'{isoEnd}'} | Select-Object @{n='TimeCreated';e={$_.TimeCreated.ToUniversalTime().ToString('o')}},MachineName,LogName,ProviderName,Id,LevelDisplayName,Message | Export-Csv \"$env:TEMP\\rca-events.csv\" -NoTypeInformation -Encoding UTF8"
+    },
+    "cluster": {
+      "source": "cluster",
+      "what": "Cluster log of every node (written in UTC)",
+      "where": "one cluster node (PowerShell as administrator)",
+      "command": "Get-ClusterLog -Destination $env:TEMP -TimeSpan {minutesSpan}"
+    },
+    "sql": {
+      "source": "sql",
+      "what": "SQL Server error log",
+      "where": "SQL Server, folder MSSQL\\Log of the instance",
+      "command": "Copy the ERRORLOG file that covers the incident time"
+    },
+    "esxi": {
+      "source": "esxi",
+      "what": "ESXi vmkernel and vobd logs of the host that ran the VM",
+      "where": "ESXi host (SSH)",
+      "command": "grep -hE '{esxiHours}' /var/run/log/vmkernel.log /var/run/log/vobd.log > /tmp/esxi-incident.log"
+    },
+    "vcenter": {
+      "source": "vcenter",
+      "what": "vCenter events, tasks and peak latency of the VM and its host",
+      "where": "this portal",
+      "command": "Use \"Collect from vSphere\" in this case"
+    },
+    "veeam": {
+      "source": "veeam",
+      "what": "Veeam sessions around the incident",
+      "where": "Veeam Backup & Replication server (PowerShell)",
+      "command": "Get-VBRBackupSession | Where-Object { $_.EndTime -ge [datetime]'{isoStart}' -and $_.CreationTime -le [datetime]'{isoEnd}' } | ForEach-Object { $s = $_; $s.Logger.GetLog().UpdatedRecords | Select-Object @{n='Time';e={$_.StartTime.ToUniversalTime().ToString('o')}},@{n='Job';e={$s.JobName}},@{n='Status';e={$_.Status}},@{n='Message';e={$_.Title}} } | Export-Csv \"$env:TEMP\\rca-veeam.csv\" -NoTypeInformation -Encoding UTF8"
+    },
+    "linux": {
+      "source": "linux",
+      "what": "System journal of the affected server",
+      "where": "Ubuntu / AlmaLinux server (root)",
+      "command": "journalctl --utc -o short-iso --since '{utcStart}' --until '{utcEnd}' > /tmp/journal.txt"
+    }
+  }
+}

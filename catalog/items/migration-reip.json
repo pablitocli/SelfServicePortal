@@ -1,0 +1,99 @@
+{
+  "$schema": "../schema/catalog-item.schema.json",
+  "id": "migration-reip",
+  "version": "1.0.0",
+  "enabled": true,
+  "name": "Migration: re-IP static VMs",
+  "category": "Migration",
+  "icon": "network",
+  "summary": "Changes IP / prefix / gateway / DNS of static adapters of restored VMs through VMware Tools, with roll-back.",
+  "description": "One line per adapter: VM;MAC;NEW-IP/PREFIX;GATEWAY;DNS1,DNS2 (keep = unchanged). Validated first (usable host address, gateway inside the subnet unless allowed, DNS). Windows: by MAC, only the old and new address change, roll-back on error; a VM whose DHCP-at-next-boot task is still armed is left alone unless the task is cancelled. Linux: netplan / NetworkManager / ifcfg / ifupdown with a backup, verification and roll-back.",
+  "owner": "Infrastructure Operations",
+  "tags": [
+    "Migration",
+    "Network",
+    "Guest OS"
+  ],
+  "estimatedDuration": "2-15 min",
+  "access": {
+    "roles": [
+      "Requester",
+      "Approver",
+      "Admin"
+    ],
+    "teams": [
+      "@datacenter"
+    ]
+  },
+  "approval": {
+    "required": true,
+    "approverRoles": [
+      "Approver",
+      "Admin"
+    ]
+  },
+  "migration": {
+    "step": "reip"
+  },
+  "execution": {
+    "handler": "Set-MigrationStaticIp.ps1",
+    "requiresVCenter": true,
+    "siteInput": "Site",
+    "timeoutMinutes": 90,
+    "fixedParameters": {}
+  },
+  "inputs": [
+    {
+      "name": "WaveId",
+      "label": "Wave",
+      "type": "text",
+      "hidden": true,
+      "required": true,
+      "validation": {
+        "pattern": "^WAVE-\\d{8}-[A-F0-9]{4}$"
+      }
+    },
+    {
+      "name": "Site",
+      "label": "Target site",
+      "type": "select",
+      "hidden": true,
+      "required": true,
+      "source": {
+        "type": "sites"
+      }
+    },
+    {
+      "name": "DryRun",
+      "label": "Validate only (nothing is changed)",
+      "type": "boolean",
+      "hidden": true,
+      "default": false
+    },
+    {
+      "name": "Changes",
+      "label": "Changes",
+      "type": "textarea",
+      "required": true,
+      "group": "Plan",
+      "placeholder": "APP01;00:50:56:aa:bb:cc;10.20.30.40/24;10.20.30.1;10.20.0.10,10.20.0.11",
+      "validation": {
+        "maxLength": 20000
+      }
+    },
+    {
+      "name": "CancelArmedBootTask",
+      "label": "Cancel a still-armed DHCP boot task to keep the adapters static",
+      "type": "boolean",
+      "default": false,
+      "group": "Options"
+    },
+    {
+      "name": "AllowGatewayOutsideSubnet",
+      "label": "Allow a gateway outside the new subnet",
+      "type": "boolean",
+      "default": false,
+      "group": "Options"
+    }
+  ]
+}

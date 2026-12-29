@@ -1,0 +1,70 @@
+{
+  "$schema": "../schema/catalog-item.schema.json",
+  "id": "migration-readiness",
+  "version": "1.0.0",
+  "enabled": true,
+  "name": "Migration: cut-over readiness",
+  "category": "Migration",
+  "icon": "backup",
+  "summary": "Go / no-go right before the final sync: backup job, proxy, repository space and the VMs.",
+  "description": "Read-only. Veeam login, the job protects every VM of the wave, other VMs in the job, job state and last result, restore points (first full / age), proxy, repository free space (less than half of the provisioned size for a first full = FAIL); every VM still where the pre-flight found it, VMware Tools, no name clash in the target; the break-glass account ready on every VM. The final sync needs a recent READY.",
+  "owner": "Infrastructure Operations",
+  "tags": [
+    "Migration",
+    "Go / no-go",
+    "Read-only"
+  ],
+  "estimatedDuration": "1-3 min",
+  "access": {
+    "roles": [
+      "Requester",
+      "Approver",
+      "Admin"
+    ],
+    "teams": [
+      "@datacenter"
+    ]
+  },
+  "approval": {
+    "required": false
+  },
+  "migration": {
+    "step": "readiness"
+  },
+  "execution": {
+    "handler": "Test-MigrationReadiness.ps1",
+    "requiresVCenter": true,
+    "siteInput": "Site",
+    "timeoutMinutes": 30,
+    "fixedParameters": {}
+  },
+  "inputs": [
+    {
+      "name": "WaveId",
+      "label": "Wave",
+      "type": "text",
+      "hidden": true,
+      "required": true,
+      "validation": {
+        "pattern": "^WAVE-\\d{8}-[A-F0-9]{4}$"
+      }
+    },
+    {
+      "name": "Site",
+      "label": "Target site",
+      "type": "select",
+      "hidden": true,
+      "required": true,
+      "source": {
+        "type": "sites"
+      }
+    },
+    {
+      "name": "DryRun",
+      "label": "Validate only (nothing is changed)",
+      "type": "boolean",
+      "hidden": true,
+      "default": false
+    }
+  ]
+}

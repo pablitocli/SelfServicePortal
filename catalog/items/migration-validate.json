@@ -1,0 +1,89 @@
+{
+  "$schema": "../schema/catalog-item.schema.json",
+  "id": "migration-validate",
+  "version": "1.0.0",
+  "enabled": true,
+  "name": "Migration: post-migration validation",
+  "category": "Migration",
+  "icon": "vm",
+  "summary": "Waits for the DNS to follow the new addresses, then checks NICs, DNS, secure channel and the guest of every VM.",
+  "description": "Read-only. Waits (up to the DNS wait) until each VM's FQDN resolves, at the configured DNS servers, to an address the VM really has and no DHCP boot task is still pending. Then: NICs on a port group and connected, DNS, domain secure channel and the DHCP boot-task result of this migration (Windows), global IPv4, sssd, time sync, SSH and what changed since the pre-flight (Linux).",
+  "owner": "Infrastructure Operations",
+  "tags": [
+    "Migration",
+    "Validation",
+    "Read-only"
+  ],
+  "estimatedDuration": "1-30 min",
+  "access": {
+    "roles": [
+      "Requester",
+      "Approver",
+      "Admin"
+    ],
+    "teams": [
+      "@datacenter"
+    ]
+  },
+  "approval": {
+    "required": false
+  },
+  "migration": {
+    "step": "validate"
+  },
+  "execution": {
+    "handler": "Test-MigrationValidation.ps1",
+    "requiresVCenter": true,
+    "siteInput": "Site",
+    "timeoutMinutes": 180,
+    "fixedParameters": {}
+  },
+  "inputs": [
+    {
+      "name": "WaveId",
+      "label": "Wave",
+      "type": "text",
+      "hidden": true,
+      "required": true,
+      "validation": {
+        "pattern": "^WAVE-\\d{8}-[A-F0-9]{4}$"
+      }
+    },
+    {
+      "name": "Site",
+      "label": "Target site",
+      "type": "select",
+      "hidden": true,
+      "required": true,
+      "source": {
+        "type": "sites"
+      }
+    },
+    {
+      "name": "DryRun",
+      "label": "Validate only (nothing is changed)",
+      "type": "boolean",
+      "hidden": true,
+      "default": false
+    },
+    {
+      "name": "DnsWaitMinutes",
+      "label": "Wait for the DNS (minutes)",
+      "type": "number",
+      "default": 30,
+      "group": "Options",
+      "validation": {
+        "min": 0,
+        "max": 120
+      },
+      "help": "0 = check once."
+    },
+    {
+      "name": "GuestChecks",
+      "label": "Check inside the guests (VMware Tools)",
+      "type": "boolean",
+      "default": true,
+      "group": "Options"
+    }
+  ]
+}

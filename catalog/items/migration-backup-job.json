@@ -1,0 +1,247 @@
+{
+  "$schema": "../schema/catalog-item.schema.json",
+  "id": "migration-backup-job",
+  "version": "1.0.0",
+  "enabled": true,
+  "name": "Migration: Veeam backup job",
+  "category": "Migration",
+  "icon": "backup",
+  "summary": "Creates the Veeam backup job of the wave (or adopts an existing one) a few days before the cut-over.",
+  "description": "Create: resolves every VM in the Veeam inventory (ambiguous names are settled with the vCenter recorded by the pre-flight), leaves out VMs already protected by another job unless asked, and creates ONE new job with the job profile of Admin > Migration plus the overrides below. Immutable repositories get forward incremental with weekly synthetic fulls. Each setting is applied and read back; a rejected setting is reported, the job is never deleted. Existing: records an existing job and reports the wave VMs it does not protect.",
+  "owner": "Infrastructure Operations",
+  "tags": [
+    "Migration",
+    "Veeam"
+  ],
+  "estimatedDuration": "2-5 min",
+  "access": {
+    "roles": [
+      "Requester",
+      "Approver",
+      "Admin"
+    ],
+    "teams": [
+      "@datacenter"
+    ]
+  },
+  "approval": {
+    "required": false
+  },
+  "migration": {
+    "step": "backup-job"
+  },
+  "execution": {
+    "handler": "New-MigrationBackupJob.ps1",
+    "requiresVCenter": true,
+    "siteInput": "Site",
+    "timeoutMinutes": 30,
+    "fixedParameters": {}
+  },
+  "inputs": [
+    {
+      "name": "WaveId",
+      "label": "Wave",
+      "type": "text",
+      "hidden": true,
+      "required": true,
+      "validation": {
+        "pattern": "^WAVE-\\d{8}-[A-F0-9]{4}$"
+      }
+    },
+    {
+      "name": "Site",
+      "label": "Target site",
+      "type": "select",
+      "hidden": true,
+      "required": true,
+      "source": {
+        "type": "sites"
+      }
+    },
+    {
+      "name": "DryRun",
+      "label": "Validate only (nothing is changed)",
+      "type": "boolean",
+      "hidden": true,
+      "default": false
+    },
+    {
+      "name": "Mode",
+      "label": "Job",
+      "type": "select",
+      "required": true,
+      "default": "Create",
+      "group": "Job",
+      "options": [
+        {
+          "value": "Create",
+          "label": "Create a new job for the wave"
+        },
+        {
+          "value": "Existing",
+          "label": "Use an existing job"
+        }
+      ]
+    },
+    {
+      "name": "JobName",
+      "label": "Job name",
+      "type": "text",
+      "group": "Job",
+      "required": false,
+      "placeholder": "Empty = profile pattern, e.g. Migration {Wave} {Date}",
+      "help": "Create: a name or pattern ({Wave} {WaveId} {Date} {Time}). Existing: the exact job name.",
+      "validation": {
+        "maxLength": 120,
+        "pattern": "^[^\\\\/:*?\"<>|]{3,120}$",
+        "patternMessage": "3-120 characters without \\ / : * ? \" < > |"
+      }
+    },
+    {
+      "name": "Repository",
+      "label": "Repository",
+      "type": "text",
+      "group": "Settings",
+      "required": false,
+      "placeholder": "Empty = profile / Veeam default",
+      "visibleWhen": {
+        "field": "Mode",
+        "equals": "Create"
+      },
+      "validation": {
+        "maxLength": 120
+      }
+    },
+    {
+      "name": "ProxyName",
+      "label": "Backup proxy",
+      "type": "text",
+      "group": "Settings",
+      "required": false,
+      "placeholder": "Empty = profile; 'Automatic' = automatic selection",
+      "visibleWhen": {
+        "field": "Mode",
+        "equals": "Create"
+      },
+      "validation": {
+        "maxLength": 120
+      }
+    },
+    {
+      "name": "RetentionRestorePoints",
+      "label": "Restore points to keep",
+      "type": "number",
+      "group": "Settings",
+      "required": false,
+      "visibleWhen": {
+        "field": "Mode",
+        "equals": "Create"
+      },
+      "validation": {
+        "min": 1,
+        "max": 999
+      },
+      "help": "Empty = profile."
+    },
+    {
+      "name": "BackupMode",
+      "label": "Backup mode",
+      "type": "select",
+      "group": "Settings",
+      "required": false,
+      "visibleWhen": {
+        "field": "Mode",
+        "equals": "Create"
+      },
+      "options": [
+        {
+          "value": "ForwardForever",
+          "label": "Forever forward incremental"
+        },
+        {
+          "value": "ForwardSyntheticFull",
+          "label": "Forward incremental + weekly synthetic full"
+        },
+        {
+          "value": "ReverseIncremental",
+          "label": "Reverse incremental"
+        }
+      ],
+      "help": "Empty = profile. Immutable repositories always use forward incremental + synthetic full."
+    },
+    {
+      "name": "ScheduleMode",
+      "label": "Schedule",
+      "type": "select",
+      "group": "Settings",
+      "required": false,
+      "visibleWhen": {
+        "field": "Mode",
+        "equals": "Create"
+      },
+      "options": [
+        {
+          "value": "Daily",
+          "label": "Daily"
+        },
+        {
+          "value": "Weekdays",
+          "label": "Weekdays"
+        },
+        {
+          "value": "None",
+          "label": "None (manual)"
+        }
+      ]
+    },
+    {
+      "name": "ScheduleTime",
+      "label": "Schedule time (HH:mm)",
+      "type": "text",
+      "group": "Settings",
+      "required": false,
+      "visibleWhen": {
+        "field": "Mode",
+        "equals": "Create"
+      },
+      "validation": {
+        "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$",
+        "patternMessage": "HH:mm"
+      }
+    },
+    {
+      "name": "RunNow",
+      "label": "Start the first run now",
+      "type": "boolean",
+      "group": "Settings",
+      "default": false,
+      "visibleWhen": {
+        "field": "Mode",
+        "equals": "Create"
+      }
+    },
+    {
+      "name": "IncludeAlreadyProtected",
+      "label": "Include VMs already protected by another job",
+      "type": "boolean",
+      "group": "Settings",
+      "default": false,
+      "visibleWhen": {
+        "field": "Mode",
+        "equals": "Create"
+      }
+    },
+    {
+      "name": "IgnoreGeoMismatch",
+      "label": "Ignore Veeam's geographic location check",
+      "type": "boolean",
+      "group": "Settings",
+      "default": false,
+      "visibleWhen": {
+        "field": "Mode",
+        "equals": "Create"
+      },
+      "help": "Only when the VMs and the repository are knowingly in different locations."
+    }
+  ]
+}

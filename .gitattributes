@@ -1,0 +1,12 @@
+* text=auto
+*.sh   text eol=lf
+*.service text eol=lf
+*.cfg  text eol=lf
+*.ps1  text eol=crlf
+*.psm1 text eol=crlf
+*.psd1 text eol=crlf
+*.png  binary
+*.woff2 binary
+# Compiled from frontend/: the same bytes on every system (CI compares them)
+web/next/app/*.js  text eol=lf linguist-generated
+web/next/app/*.css text eol=lf linguist-generated

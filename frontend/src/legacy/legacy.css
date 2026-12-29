@@ -1,0 +1,32 @@
+/* The current screens (web/assets/portal.css) with the tokens of the new design. Scoped to where they draw. */
+#app, .modal-backdrop, .toast {
+  --navy-900: var(--u-text); --navy-800: var(--u-accent-hover); --navy-700: var(--u-accent); --navy-500: var(--u-accent);
+  --accent: var(--u-link); --accent-soft: var(--u-sel); --icon: var(--u-link); --heading: var(--u-text);
+  --grey-900: var(--u-text); --grey-700: var(--u-muted); --grey-500: var(--u-muted); --grey-300: var(--u-field); --grey-200: var(--u-line); --grey-100: var(--u-hover);
+  --surface: var(--u-s1); --surface-2: var(--u-s1); --hover: var(--u-hover); --muted-bg: var(--u-s2); --line: var(--u-line);
+  --ok: var(--u-ok); --ok-bg: var(--u-ok-bg); --warn: var(--u-warn); --warn-bg: var(--u-warn-bg); --err: var(--u-err); --err-bg: var(--u-err-bg); --info: var(--u-link); --info-bg: var(--u-info-bg);
+  --shadow: none; --font: var(--u-font); --mono: var(--u-mono);
+}
+#app { padding: 24px; max-width: 1480px; margin: 0 auto; color: var(--u-text); }
+#app h1 { font-size: 22px; line-height: 28px; letter-spacing: -.01em; }
+#app .section-title, .modal .section-title { font-size: 14px; line-height: 20px; text-transform: none; letter-spacing: 0; color: var(--u-text); }
+#app th, #app .row-head { font-size: 12px; text-transform: none; letter-spacing: 0; }
+#app .tabs, #app .chip { border-color: var(--u-line); }
+#app .chip { min-height: 32px; border-radius: 6px; }
+#app .btn, .modal .btn { min-height: 36px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+#app .btn-sm { min-height: 30px; }
+#app .btn-primary, #app .btn-primary:hover, #app .chip.active, .modal .btn-primary, .modal .btn-primary:hover { background: var(--u-accent); border-color: var(--u-accent); color: var(--u-on-accent); }
+#app .btn-primary:hover, .modal .btn-primary:hover { background: var(--u-accent-hover); }
+#app .btn-danger, .modal .btn-danger { border-color: var(--u-err); }
+#app .btn-ok, #app .btn-ok:hover { color: var(--u-bg); }
+#app input:focus, #app select:focus, #app textarea:focus, .modal input:focus { outline: 2px solid var(--u-link); }
+#app p a, #app .empty a, #app .alert a, #app .help a, #app .muted a, #app .hint a { text-decoration: underline; }
+#app .svc:hover { transform: none; }
+#app .tag { border-radius: 4px; }
+#app .aside { top: 80px; }
+#app .kv { grid-template-columns: fit-content(45%) minmax(0, 1fr); gap: 6px 16px; }
+#app .kv dt { overflow-wrap: anywhere; min-width: 104px; }
+#app .mig-step.st-locked { opacity: 1; }
+.modal { border: 1px solid var(--u-line); box-shadow: var(--u-shadow); }
+.toast { background: var(--u-text); color: var(--u-bg); }
+@media (max-width: 900px) { #app { padding: 16px; } #app .two-col { grid-template-columns: minmax(0, 1fr); } #app .aside { position: static; } #app .row-actions { white-space: normal; display: flex; flex-wrap: wrap; gap: 6px; } #app .row-actions .btn + .btn { margin-left: 0; } }

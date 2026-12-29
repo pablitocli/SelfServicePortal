@@ -1,0 +1,167 @@
+{
+  "$schema": "../schema/catalog-item.schema.json",
+  "id": "migration-restore",
+  "version": "1.0.0",
+  "enabled": true,
+  "name": "Migration: restore to the target site",
+  "category": "Migration",
+  "icon": "backup",
+  "summary": "Restores the wave from the final-sync restore points, verifies every NIC, renames the sources and disables the job.",
+  "description": "Every restore point must be newer than the final-sync shutdown; no VM of that name may exist in the target. Every source network must map to a target port group before anything starts. Restores go through an ESXi host of the cluster that Veeam knows, on the datastore with the most free space; a copy is powered on only when its source is confirmed off. Afterwards every NIC is set / checked on its mapped port group; only VMs that pass get their source renamed; the job is disabled and verified.",
+  "owner": "Infrastructure Operations",
+  "tags": [
+    "Migration",
+    "Veeam",
+    "Restore"
+  ],
+  "estimatedDuration": "30 min - several hours",
+  "access": {
+    "roles": [
+      "Requester",
+      "Approver",
+      "Admin"
+    ],
+    "teams": [
+      "@datacenter"
+    ]
+  },
+  "approval": {
+    "required": true,
+    "approverRoles": [
+      "Approver",
+      "Admin"
+    ]
+  },
+  "migration": {
+    "step": "restore"
+  },
+  "execution": {
+    "handler": "Start-MigrationRestore.ps1",
+    "requiresVCenter": true,
+    "siteInput": "Site",
+    "timeoutMinutes": 1500,
+    "fixedParameters": {
+      "Mode": "Restore"
+    }
+  },
+  "inputs": [
+    {
+      "name": "WaveId",
+      "label": "Wave",
+      "type": "text",
+      "hidden": true,
+      "required": true,
+      "validation": {
+        "pattern": "^WAVE-\\d{8}-[A-F0-9]{4}$"
+      }
+    },
+    {
+      "name": "Site",
+      "label": "Target site",
+      "type": "select",
+      "hidden": true,
+      "required": true,
+      "source": {
+        "type": "sites"
+      }
+    },
+    {
+      "name": "DryRun",
+      "label": "Validate only (nothing is changed)",
+      "type": "boolean",
+      "hidden": true,
+      "default": false
+    },
+    {
+      "name": "Cluster",
+      "label": "Target cluster",
+      "type": "select",
+      "required": true,
+      "group": "Placement",
+      "source": {
+        "type": "clusters",
+        "dependsOn": [
+          "Site"
+        ]
+      }
+    },
+    {
+      "name": "DatastoreCluster",
+      "label": "Target datastore cluster",
+      "type": "select",
+      "required": true,
+      "group": "Placement",
+      "source": {
+        "type": "datastoreClusters",
+        "dependsOn": [
+          "Site"
+        ]
+      }
+    },
+    {
+      "name": "DefaultPortGroup",
+      "label": "Default port group",
+      "type": "select",
+      "required": false,
+      "group": "Networks",
+      "source": {
+        "type": "portgroups",
+        "dependsOn": [
+          "Site"
+        ]
+      },
+      "help": "For source networks without a map line. Empty = the port group with the same name."
+    },
+    {
+      "name": "PortGroupMap",
+      "label": "Port group map",
+      "type": "textarea",
+      "required": false,
+      "group": "Networks",
+      "placeholder": "VLAN310-App=dvPG-App-310\nVLAN320-DB=dvPG-DB-320",
+      "help": "One line per source network: source network=target port group.",
+      "validation": {
+        "maxLength": 8000
+      }
+    },
+    {
+      "name": "PowerOn",
+      "label": "Power on the restored VMs (only when the source is off)",
+      "type": "boolean",
+      "default": true,
+      "group": "After the restore"
+    },
+    {
+      "name": "RenameSource",
+      "label": "Rename the source VMs (prefix from Admin > Migration)",
+      "type": "boolean",
+      "default": true,
+      "group": "After the restore"
+    },
+    {
+      "name": "DisableJob",
+      "label": "Disable the backup job",
+      "type": "select",
+      "required": true,
+      "default": "IfAllOk",
+      "group": "After the restore",
+      "options": [
+        {
+          "value": "IfAllOk",
+          "label": "When every VM restored and passed the network check"
+        },
+        {
+          "value": "Always",
+          "label": "Always"
+        },
+        {
+          "value": "Never",
+          "label": "Never"
+        }
+      ]
+    }
+  ],
+  "security": {
+    "requireReauth": true
+  }
+}

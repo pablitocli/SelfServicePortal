@@ -1,0 +1,3 @@
+2026-12-01 00:41:19.90 Server      Error: 19407, Severity: 16, State: 1.
+2026-12-01 00:41:19.90 Server      The lease between availability group 'AG_FINANCE' and the Windows Server Failover Cluster has expired. A connectivity issue occurred.
+2026-12-01 00:41:20.10 spid45s     The state of the local availability replica has changed from PRIMARY_NORMAL to RESOLVING_NORMAL.

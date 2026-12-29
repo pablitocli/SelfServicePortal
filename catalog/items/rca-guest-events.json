@@ -1,0 +1,112 @@
+{
+  "$schema": "../schema/catalog-item.schema.json",
+  "id": "rca-guest-events",
+  "version": "1.0.0",
+  "enabled": true,
+  "name": "Guest events for RCA",
+  "category": "Reports",
+  "icon": "vm",
+  "summary": "Windows or Linux events of one VM around an incident, ready to import into an RCA case.",
+  "description": "Reads the individual events of a VM around an incident, with their id and UTC time, through VMware Tools: System, Application and Failover Clustering logs on Windows, or the journal on Linux. RCA imports the result into the case. Read-only.",
+  "owner": "Infrastructure Operations",
+  "tags": [
+    "RCA",
+    "Guest OS",
+    "Evidence"
+  ],
+  "estimatedDuration": "1-3 min",
+  "access": {
+    "roles": [
+      "Requester",
+      "Approver",
+      "Admin"
+    ],
+    "teams": [
+      "@datacenter"
+    ]
+  },
+  "approval": {
+    "required": false
+  },
+  "execution": {
+    "handler": "Get-RcaGuestEvents.ps1",
+    "requiresVCenter": true,
+    "siteInput": "Site",
+    "timeoutMinutes": 20,
+    "fixedParameters": {}
+  },
+  "inputs": [
+    {
+      "name": "Site",
+      "label": "Datacenter",
+      "type": "select",
+      "group": "Target",
+      "required": true,
+      "source": {
+        "type": "sites"
+      }
+    },
+    {
+      "name": "VMName",
+      "label": "Virtual machine",
+      "type": "select",
+      "group": "Target",
+      "required": true,
+      "source": {
+        "type": "vms",
+        "dependsOn": [
+          "Site"
+        ]
+      }
+    },
+    {
+      "name": "IncidentTime",
+      "label": "Incident time",
+      "type": "text",
+      "group": "Incident",
+      "required": true,
+      "help": "yyyy-MM-dd HH:mm in the portal time zone (operations.troubleshooting.timeZone, default UTC).",
+      "placeholder": "2026-10-21 03:40",
+      "validation": {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}(:\\d{2})?$",
+        "patternMessage": "Use yyyy-MM-dd HH:mm."
+      }
+    },
+    {
+      "name": "MinutesBefore",
+      "label": "Minutes before",
+      "type": "number",
+      "group": "Incident",
+      "required": true,
+      "default": 60,
+      "validation": {
+        "min": 5,
+        "max": 1440
+      }
+    },
+    {
+      "name": "MinutesAfter",
+      "label": "Minutes after",
+      "type": "number",
+      "group": "Incident",
+      "required": true,
+      "default": 60,
+      "validation": {
+        "min": 5,
+        "max": 1440
+      }
+    },
+    {
+      "name": "GuestCredential",
+      "label": "Guest credential",
+      "type": "credential",
+      "group": "Guest access",
+      "required": true,
+      "help": "Windows: local or domain administrator. Linux: a user that can read the journal (root or sudo).",
+      "vaultTags": [
+        "guest-windows",
+        "guest-linux"
+      ]
+    }
+  ]
+}
