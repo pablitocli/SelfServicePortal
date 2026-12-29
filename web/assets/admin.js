@@ -13,7 +13,7 @@
   const SOURCE_TYPES = ['', 'sites', 'clusters', 'datastores', 'datastoreClusters', 'portgroups', 'templates', 'folders', 'vms', 'hosts', 'vdSwitches', 'storageDevices', 'softwareSets', 'backupPolicies', 'awsSubnets', 'awsInstanceTypes', 'azureSubnets', 'azureVmSizes', 'ariaReports', 'adDirectories', 'adOus'];
   const ICON_KEYS = ['vm', 'windows', 'linux', 'snapshot', 'network', 'storage', 'backup', 'security', 'database', 'cloud', 'generic'];
   const TABS = [['catalog', 'Catalog', ['catalog.manage']], ['datafiles', 'Data files', ['catalog.manage']], ['customization', 'Customization', ['catalog.manage', 'security.manage']],
-                ['vcenters', 'vCenter connections', ['connections.manage']], ['clouds', 'Cloud connections', ['connections.manage']], ['migration', 'Migration', ['connections.manage']],
+                ['vcenters', 'vCenter connections', ['connections.manage']], ['clouds', 'Cloud connections', ['connections.manage']], ['migration', 'Migration', ['connections.manage']], ['rca', 'RCA', ['connections.manage']],
                 ['identity', 'Identity', ['security.manage']], ['security', 'Security', ['security.manage']], ['vault', 'Vault', ['vault.manage']],
                 ['users', 'Local users', ['security.manage']], ['audit', 'Audit', ['audit.read']], ['portal', 'Portal', ['portal.manage']]];
   const can = (perm) => P().can(perm);
@@ -41,6 +41,7 @@
       if (tab === 'vcenters') return await vcenters(body);
       if (tab === 'clouds')   return await clouds(body);
       if (tab === 'migration') { if (!window.PortalMigration) throw new Error('Migration module not loaded.'); return await window.PortalMigration.adminTab(body); }
+      if (tab === 'rca') { if (!window.PortalRca) throw new Error('RCA module not loaded.'); return await window.PortalRca.adminTab(body); }
       if (tab === 'customization') return await customization(body);
       if (tab === 'users')    return await users(body);
       if (tab === 'identity') return await identity(body);

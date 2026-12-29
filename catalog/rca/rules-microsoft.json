@@ -1,0 +1,579 @@
+{
+  "rules": [
+    {
+      "id": "win-node-removed",
+      "title": "A node was removed from the failover cluster (event 1135)",
+      "role": "symptom",
+      "severity": "CRITICAL",
+      "categories": [
+        "cluster"
+      ],
+      "sources": [
+        "windows",
+        "cluster"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "windows",
+            "cluster"
+          ],
+          "code": [
+            "1135"
+          ],
+          "provider": "FailoverClustering",
+          "match": "removed from the active failover cluster membership"
+        },
+        {
+          "source": [
+            "cluster"
+          ],
+          "match": "removed from the active failover cluster membership"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "The other nodes stopped receiving heartbeats from this one. It is the consequence of something that isolated or froze the node: network, CPU, storage or a VM pause.",
+      "actions": [
+        "Look for the cause in the minutes before: snapshot, vMotion, latency or network.",
+        "On VMware, check packets dropped by the VMXNET3 adapter.",
+        "Do not raise the heartbeat thresholds before finding the cause."
+      ],
+      "ask": [
+        "cluster",
+        "win",
+        "vcenter"
+      ],
+      "references": [
+        "ms-cluster-1135",
+        "ms-cluster-vmware"
+      ]
+    },
+    {
+      "id": "win-quorum-lost",
+      "title": "The cluster lost quorum (event 1177)",
+      "role": "symptom",
+      "severity": "CRITICAL",
+      "categories": [
+        "cluster"
+      ],
+      "sources": [
+        "windows",
+        "cluster"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "windows",
+            "cluster"
+          ],
+          "code": [
+            "1177"
+          ],
+          "provider": "FailoverClustering",
+          "match": "quorum of cluster nodes was lost|lost quorum"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "Not enough votes were left to keep the cluster running, so the service stopped on the node.",
+      "actions": [
+        "Check the witness (disk, share or cloud) and the vote of each node.",
+        "Check whether several nodes failed at the same time."
+      ],
+      "ask": [
+        "cluster",
+        "win"
+      ],
+      "references": [
+        "ms-cluster-1135",
+        "ms-cluster-events"
+      ]
+    },
+    {
+      "id": "win-resource-failed",
+      "title": "A cluster resource failed (event 1069)",
+      "role": "symptom",
+      "severity": "WARN",
+      "categories": [
+        "cluster"
+      ],
+      "sources": [
+        "windows",
+        "cluster"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "windows",
+            "cluster"
+          ],
+          "code": [
+            "1069"
+          ],
+          "provider": "FailoverClustering",
+          "match": "cluster resource .{0,120}failed"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "A resource (disk, IP, name, availability group) did not pass its health check. The type of the resource shows where to look.",
+      "actions": [
+        "Identify the resource and its type in the message.",
+        "Search the cluster log for the same resource, seconds before."
+      ],
+      "ask": [
+        "cluster"
+      ],
+      "references": [
+        "ms-cluster-events"
+      ]
+    },
+    {
+      "id": "win-csv-5120",
+      "title": "A Cluster Shared Volume was paused (event 5120)",
+      "role": "symptom",
+      "severity": "CRITICAL",
+      "categories": [
+        "cluster",
+        "storage"
+      ],
+      "sources": [
+        "windows",
+        "cluster"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "windows",
+            "cluster"
+          ],
+          "code": [
+            "5120"
+          ],
+          "provider": "FailoverClustering",
+          "match": "cluster shared volume.{0,160}(no longer available|paused state)"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "The node lost direct or redirected access to the volume and queued its I/O. The status code in the event points to storage or network.",
+      "actions": [
+        "Read the STATUS_ code of the event.",
+        "STATUS_IO_TIMEOUT points to slow storage; connection codes point to the network between nodes."
+      ],
+      "ask": [
+        "win",
+        "cluster",
+        "esxi"
+      ],
+      "references": [
+        "ms-csv-5120"
+      ]
+    },
+    {
+      "id": "sql-ag-lease",
+      "title": "The availability group lease expired (19407 / 19421)",
+      "role": "symptom",
+      "severity": "CRITICAL",
+      "categories": [
+        "cluster",
+        "slow"
+      ],
+      "sources": [
+        "sql",
+        "windows"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "sql",
+            "windows"
+          ],
+          "code": [
+            "19407",
+            "19419",
+            "19421"
+          ],
+          "match": "lease between availability group|within the lease timeout period|lease .{0,60}expired"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "SQL Server and the cluster stopped answering each other in time. It is usually caused by a server that was frozen or without resources, not by SQL Server itself.",
+      "actions": [
+        "Check CPU, memory and disk of the server in the previous minute.",
+        "Look for a VM pause (snapshot, vMotion) at the same time."
+      ],
+      "ask": [
+        "sql",
+        "cluster",
+        "vcenter"
+      ],
+      "references": [
+        "ms-sql-19407",
+        "ms-sql-19421",
+        "ms-sql-lease",
+        "ms-sql-ag-failover"
+      ]
+    },
+    {
+      "id": "win-storage-timeout",
+      "title": "Disk requests timed out in Windows (events 129 / 153)",
+      "role": "cause",
+      "severity": "WARN",
+      "categories": [
+        "storage",
+        "slow",
+        "cluster"
+      ],
+      "sources": [
+        "windows"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "windows"
+          ],
+          "code": [
+            "129",
+            "153"
+          ],
+          "match": "reset to device|IO operation at logical block address",
+          "provider": "^(?!.*(Time-Service|Kernel-Boot|GroupPolicy)).*$"
+        }
+      ],
+      "confirm": [
+        {
+          "source": [
+            "esxi"
+          ],
+          "match": "performance has deteriorated|lost access to volume|all paths down",
+          "label": "the ESXi host saw the same problem",
+          "withinMinutes": 10
+        },
+        {
+          "source": [
+            "vcenter"
+          ],
+          "match": "peak.*latency|lost access to volume",
+          "label": "vCenter shows latency in the same minutes",
+          "withinMinutes": 15
+        },
+        {
+          "source": [
+            "sql"
+          ],
+          "code": [
+            "833"
+          ],
+          "match": "longer than 15 seconds",
+          "label": "SQL Server reported slow I/O",
+          "withinMinutes": 10
+        },
+        {
+          "source": [
+            "windows",
+            "cluster"
+          ],
+          "code": [
+            "1135"
+          ],
+          "match": "removed from the active failover cluster membership|lost communication",
+          "label": "a cluster node was removed",
+          "withinMinutes": 15,
+          "order": "after"
+        },
+        {
+          "source": [
+            "sql"
+          ],
+          "code": [
+            "19407",
+            "19419",
+            "19421"
+          ],
+          "match": "lease .*(expired|timeout)|did not receive a process event signal",
+          "label": "the availability group lease expired",
+          "withinMinutes": 15,
+          "order": "after"
+        }
+      ],
+      "exclude": [],
+      "weak": false,
+      "explain": "Windows sent requests that the storage did not answer in time and had to retry or reset the device.",
+      "actions": [
+        "Check the storage path outside Windows: datastore, paths, array.",
+        "Confirm whether other servers on the same storage reported it."
+      ],
+      "ask": [
+        "win",
+        "esxi",
+        "vcenter"
+      ],
+      "references": [
+        "ms-disk-errors",
+        "ms-event-129",
+        "ms-mpio"
+      ]
+    },
+    {
+      "id": "win-disk-lost",
+      "title": "A disk disappeared or its file system was damaged (events 157 / 55)",
+      "role": "cause",
+      "severity": "CRITICAL",
+      "categories": [
+        "storage"
+      ],
+      "sources": [
+        "windows"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "windows"
+          ],
+          "match": "surprise removed|file system structure on (the )?(disk|volume).{0,30}corrupt"
+        },
+        {
+          "source": [
+            "windows"
+          ],
+          "code": [
+            "157"
+          ],
+          "provider": "^disk$"
+        },
+        {
+          "source": [
+            "windows"
+          ],
+          "code": [
+            "55"
+          ],
+          "provider": "Ntfs"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "Windows lost a disk without warning, or found the NTFS structure damaged.",
+      "actions": [
+        "Confirm the state of the disk on the hypervisor or array before running chkdsk.",
+        "Check that there is a valid backup before any repair."
+      ],
+      "ask": [
+        "win",
+        "esxi"
+      ],
+      "references": [
+        "ms-disk-errors"
+      ]
+    },
+    {
+      "id": "win-unexpected-reboot",
+      "title": "Windows restarted without shutting down (event 41 / 6008)",
+      "role": "symptom",
+      "severity": "CRITICAL",
+      "categories": [
+        "reboot"
+      ],
+      "sources": [
+        "windows"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "windows"
+          ],
+          "code": [
+            "41"
+          ],
+          "provider": "Kernel-Power"
+        },
+        {
+          "source": [
+            "windows"
+          ],
+          "code": [
+            "6008"
+          ],
+          "match": "previous system shutdown .{0,60}unexpected",
+          "provider": "EventLog"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "The event is written at the next start: it proves that there was a forced stop, not its cause.",
+      "actions": [
+        "Look for a bug check (event 1001) and for the MEMORY.DMP file.",
+        "If there is no bug check, check vCenter: HA, host failure or a manual reset."
+      ],
+      "ask": [
+        "win",
+        "vcenter"
+      ],
+      "references": [
+        "ms-event-41"
+      ]
+    },
+    {
+      "id": "win-bugcheck",
+      "title": "Windows stopped with a bug check (blue screen)",
+      "role": "cause",
+      "severity": "CRITICAL",
+      "categories": [
+        "reboot"
+      ],
+      "sources": [
+        "windows"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "windows"
+          ],
+          "code": [
+            "1001"
+          ],
+          "provider": "BugCheck|WER-SystemErrorReporting",
+          "match": "rebooted from a bugcheck"
+        }
+      ],
+      "confirm": [
+        {
+          "source": [
+            "windows"
+          ],
+          "code": [
+            "41"
+          ],
+          "provider": "Kernel-Power",
+          "label": "event 41 on the next start",
+          "withinMinutes": 20
+        }
+      ],
+      "exclude": [],
+      "weak": false,
+      "explain": "Windows stopped to protect itself. The code and the dump identify the driver or component.",
+      "actions": [
+        "Keep C:\\Windows\\MEMORY.DMP and analyze it with WinDbg.",
+        "Check drivers and security agents updated in the previous days."
+      ],
+      "ask": [
+        "win"
+      ],
+      "references": [
+        "ms-event-41"
+      ]
+    },
+    {
+      "id": "win-planned-restart",
+      "title": "The restart was requested by a user, an update or a process (event 1074)",
+      "role": "cause",
+      "severity": "INFO",
+      "categories": [
+        "reboot"
+      ],
+      "sources": [
+        "windows"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "windows"
+          ],
+          "code": [
+            "1074"
+          ],
+          "match": "initiated the (restart|power off|shutdown)",
+          "provider": "User32"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "The event names the process and the account that requested the restart, so it was not a failure.",
+      "actions": [
+        "Check whether it matches an approved change or a patch window."
+      ],
+      "ask": [
+        "win"
+      ],
+      "references": []
+    },
+    {
+      "id": "win-low-memory",
+      "title": "Windows ran out of virtual memory (event 2004)",
+      "role": "cause",
+      "severity": "WARN",
+      "categories": [
+        "slow",
+        "cluster"
+      ],
+      "sources": [
+        "windows"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "windows"
+          ],
+          "code": [
+            "2004"
+          ],
+          "provider": "Resource-Exhaustion",
+          "match": "low virtual memory condition"
+        }
+      ],
+      "confirm": [
+        {
+          "source": [
+            "windows",
+            "cluster"
+          ],
+          "code": [
+            "1135"
+          ],
+          "match": "removed from the active failover cluster membership|lost communication",
+          "label": "a cluster node was removed",
+          "withinMinutes": 15,
+          "order": "after"
+        },
+        {
+          "source": [
+            "sql"
+          ],
+          "code": [
+            "19407",
+            "19419",
+            "19421"
+          ],
+          "match": "lease .*(expired|timeout)|did not receive a process event signal",
+          "label": "the availability group lease expired",
+          "withinMinutes": 15,
+          "order": "after"
+        }
+      ],
+      "exclude": [],
+      "weak": false,
+      "explain": "The commit limit was reached. The processes listed are the largest at that time, not necessarily the culprits.",
+      "actions": [
+        "Compare with the usual memory of those processes.",
+        "Check the page file size and, for SQL Server, max server memory."
+      ],
+      "ask": [
+        "win"
+      ],
+      "references": [
+        "ms-event-2004"
+      ]
+    }
+  ]
+}

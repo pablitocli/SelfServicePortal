@@ -25,7 +25,7 @@ function Get-PortalPath {
     param(
         [Parameter(Mandatory)]
         [ValidateSet('Root', 'Config', 'CatalogItems', 'CatalogSchema', 'Handlers', 'AutomationLib', 'Automation',
-                     'Requests', 'Inventory', 'JobLogs', 'Audit', 'PortalLog', 'Web', 'Reports', 'Migration')]
+                     'Requests', 'Inventory', 'JobLogs', 'Audit', 'PortalLog', 'Web', 'Reports', 'Migration', 'Rca', 'RcaRules')]
         [string] $Name
     )
     $root = Get-PortalRoot
@@ -41,6 +41,8 @@ function Get-PortalPath {
         'Inventory'     { Join-Path $root 'data/inventory' }
         'Reports'       { Join-Path $root 'data/reports' }
         'Migration'     { Join-Path $root 'data/migration' }
+        'Rca'           { Join-Path $root 'data/rca' }
+        'RcaRules'      { Join-Path $root 'catalog/rca' }
         'JobLogs'       { Join-Path $root 'logs/jobs' }
         'Audit'         { Join-Path $root 'logs/audit.jsonl' }
         'PortalLog'     { Join-Path $root 'logs/portal.log' }

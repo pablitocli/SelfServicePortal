@@ -108,6 +108,16 @@ Legend: **P** = public, **S** = signed-in (any role), **S\*** = signed-in and *r
 | GET | `/api/requests/:id/log` | S (visibility rules) | |
 | POST | `/api/requests/:id/approve` | S (approver rules) | (R) request snapshot `requireReauth` |
 | POST | `/api/requests/:id/reject` | S (approver rules) | |
+| GET, POST | `/api/rca` | S (own and team cases) | |
+| GET, POST | `/api/rca/:id` | S (case visibility) | |
+| DELETE | `/api/rca/:id` | creator or Admin | R |
+| GET | `/api/rca/:id/events` | S (case visibility) | |
+| POST | `/api/rca/:id/evidence` | S (case visibility) | |
+| DELETE | `/api/rca/:id/evidence/:ev` | S (case visibility) | |
+| POST | `/api/rca/:id/requests` | S (case and request visibility) | |
+| POST | `/api/rca/:id/ai/preview`, `/api/rca/:id/ai` | roles of Admin > RCA | |
+| GET | `/api/rca/:id/report/:format` | S (`html`, `docx`) | |
+| GET, POST | `/api/admin/rca` | `connections.manage` | R (POST) |
 | POST | `/api/requests/:id/cancel` | S (requester or Admin) | |
 | POST | `/api/requests/:id/resubmit` | S (requester or Admin, finished request) | (R) item `security.requireReauth` |
 | GET | `/api/admin/catalog` | `catalog.manage` | |

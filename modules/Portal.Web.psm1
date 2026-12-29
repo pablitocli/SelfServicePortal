@@ -129,7 +129,8 @@ function Write-PortalPage {
               brand/, login) resolves under the secret base path.
     #>
     param([Parameter(Mandatory)] [ValidateSet('index.html', 'login.html')] [string] $Name)
-    $bp = Get-PortalBasePath
+    # The path the running server answers on: a new portal.basePath only takes effect after a restart.
+    $bp = if ($null -ne [Environment]::GetEnvironmentVariable('SSP_ACTIVE_BASEPATH_SET')) { [string]$env:SSP_ACTIVE_BASEPATH } else { Get-PortalBasePath }
     $path = Join-Path (Get-PortalPath -Name Web) $Name
     # Version stamp of the web files: assets/*.js|css get ?v=<stamp>, so a browser never keeps an old script after an update.
     $assets = Join-Path (Get-PortalPath -Name Web) 'assets'

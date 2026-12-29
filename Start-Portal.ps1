@@ -62,7 +62,7 @@ if ($IsWindows) {
 
 Import-Module Pode -MinimumVersion 2.10.0 -ErrorAction Stop
 $portalModules = 'Portal.Core', 'Portal.Security', 'Portal.Vault', 'Portal.Identity', 'Portal.Auth', 'Portal.Data', 'Portal.Catalog', 'Portal.Jobs', 'Portal.Migration', 'Portal.Service',
-                 'Portal.Storage', 'Portal.Sites', 'Portal.Cloud', 'Portal.Settings', 'Portal.Web' |
+                 'Portal.Storage', 'Portal.Sites', 'Portal.Cloud', 'Portal.Settings', 'Portal.Web', 'Portal.Rca', 'Portal.RcaReport' |
     ForEach-Object { Join-Path $root "modules/$_.psm1" }
 $portalModules | ForEach-Object { Import-Module $_ -Force }
 
@@ -78,7 +78,7 @@ if (-not $IsWindows -and @(Get-PortalIdentityProvider -EnabledOnly).Count) {
                        'Install openldap / libldap and, on OpenLDAP 2.6 systems, run packaging/linux/install.sh (creates the compatibility link).')
     }
 }
-foreach ($d in 'Requests', 'Inventory', 'JobLogs') {
+foreach ($d in 'Requests', 'Inventory', 'JobLogs', 'Rca') {
     $p = Get-PortalPath -Name $d
     if (-not (Test-Path $p)) { $null = New-Item -ItemType Directory -Path $p -Force }
 }
@@ -136,6 +136,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     # Secret base path (portal.basePath): every page and API lives under it; anything else answers 404.
     $bp = Get-PortalBasePath
     $env:SSP_ACTIVE_BASEPATH = $bp
+    $env:SSP_ACTIVE_BASEPATH_SET = '1'
     if ($bp) {
         Write-Host "Portal URL: https://<server>:$($cfg.portal.port)$bp/" -ForegroundColor Yellow
         Add-PodeRoute -Method Get -Path $bp -ArgumentList $bp -ScriptBlock { param($base) Move-PodeResponseUrl -Url "$base/" }
@@ -272,7 +273,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
                 portal = [ordered]@{ name = $c.portal.name; organization = $c.portal.organization; version = (Get-PortalVersion) }
                 sites  = @(Get-PortalSite -EnabledOnly | ForEach-Object { [ordered]@{ code = $_.code; name = $_.name } })
                 teams  = @(Get-PortalTeamList | ForEach-Object { [ordered]@{ id = $_.id; name = $_.name } })
-                features = [ordered]@{ migration = [bool](Test-PortalMigrationAccess -User $u) }
+                features = [ordered]@{ migration = [bool](Test-PortalMigrationAccess -User $u); rca = $true }
             }
         }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
@@ -466,6 +467,186 @@ Start-PodeServer -Threads 8 -RootPath $root {
         if ($file -notlike '*.html') { Set-PodeHeader -Name 'Content-Disposition' -Value ('attachment; filename=' + $file) }
         Write-PodeFileResponse -Path $r.Body
     }
+
+    #region API: root cause analysis (Portal.Rca) ---------------------------------------------------------------
+    Add-PodeRoute -Method Get -Path "$bp/api/rca" -Authentication $authName -ScriptBlock {
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $set = Get-PortalRcaSettings; $lib = Get-PortalRcaLibrary
+            [ordered]@{
+                cases = @(Get-PortalRcaCaseList | Where-Object { Test-PortalRcaAccess -Case $_ -User $u } | ForEach-Object {
+                    [ordered]@{ id = $_.id; title = $_.title; ticket = $_.ticket; category = $_.category; status = $_.status; incident = $_.incident; systems = @($_.systems); createdBy = $_.createdBy.name; updatedAt = $_.updatedAt
+                                verdict = $(if ($_.analysis) { $_.analysis.verdict } else { $null }) } })
+                timeZone = (Get-PortalRcaTimeZone).Id
+                rules = @($lib.rules).Count; references = $lib.references.Count; ruleErrors = @($lib.errors)
+                ai = [ordered]@{ enabled = [bool]$set.enabled; allowed = (Test-PortalRcaAiAccess -Settings $set -User $u) }
+            }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
+    }
+    Add-PodeRoute -Method Post -Path "$bp/api/rca" -Authentication $authName -ScriptBlock {
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            try { [ordered]@{ id = (New-PortalRcaCase -InputData $body -User $u).id } } catch { New-PortalApiError -Status 422 -Message $_.Exception.Message -Fields $_.Exception.Data['fields'] }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
+    }
+    Add-PodeRoute -Method Get -Path "$bp/api/rca/:id" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $c = Get-PortalRcaCaseFor -Id $id -User $u
+            Get-PortalRcaView -Case $c -User $u
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
+    }
+    Add-PodeRoute -Method Get -Path "$bp/api/rca/:id/events" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $c = Get-PortalRcaCaseFor -Id $id -User $u
+            [ordered]@{ events = @(Get-PortalRcaEvents -Id $id) }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
+    }
+    Add-PodeRoute -Method Post -Path "$bp/api/rca/:id" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $c = Get-PortalRcaCaseFor -Id $id -User $u
+            try { $c = Set-PortalRcaCase -Id $id -InputData $body -User $u } catch { New-PortalApiError -Status 422 -Message $_.Exception.Message -Fields $_.Exception.Data['fields'] }
+            Get-PortalRcaView -Case $c -User $u
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
+    }
+    Add-PodeRoute -Method Delete -Path "$bp/api/rca/:id" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']
+        $r = Invoke-PortalApi -WebEvent $WebEvent -RequireReauth -Action {
+            param($u)
+            $c = Get-PortalRcaCaseFor -Id $id -User $u
+            if ($c.createdBy.username -ne $u.username -and -not (Test-PortalRole -User $u -Role 'Admin')) { New-PortalApiError -Status 403 -Message 'Only the creator or an Admin can delete the case.' }
+            Remove-PortalRcaCase -Id $id -User $u
+            [ordered]@{ deleted = $id }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
+    }
+    # Body: { kind: log|document, text, name, source, host, timeZone, url }
+    Add-PodeRoute -Method Post -Path "$bp/api/rca/:id/evidence" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $c = Get-PortalRcaCaseFor -Id $id -User $u
+            $kind = if ([string]$body['kind'] -eq 'document') { 'document' } else { 'log' }
+            try { $e = Add-PortalRcaEvidence -Id $id -Text ([string]$body['text']) -Name ([string]$body['name']) -Source $(if ($body['source']) { [string]$body['source'] } else { 'auto' }) -HostName ([string]$body['host']) -TimeZone ([string]$body['timeZone']) -Url ([string]$body['url']) -Kind $kind -User $u }
+            catch { New-PortalApiError -Status 422 -Message $_.Exception.Message }
+            $e
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
+    }
+    Add-PodeRoute -Method Delete -Path "$bp/api/rca/:id/evidence/:ev" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']
+        $ev = $WebEvent.Parameters['ev']
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $c = Get-PortalRcaCaseFor -Id $id -User $u
+            try { Remove-PortalRcaEvidence -Id $id -EvidenceId $ev -User $u } catch { New-PortalApiError -Status 422 -Message $_.Exception.Message }
+            [ordered]@{ removed = $ev }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
+    }
+    # Body: { requestId, import: bool } - links a portal request to the case, or imports its results
+    Add-PodeRoute -Method Post -Path "$bp/api/rca/:id/requests" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $c = Get-PortalRcaCaseFor -Id $id -User $u
+            if ($c.status -eq 'Closed') { New-PortalApiError -Status 409 -Message 'The case is closed.' }
+            $req = try { Get-PortalRequest -Id ([string]$body['requestId']) } catch { $null }
+            if (-not $req) { New-PortalApiError -Status 404 -Message 'Request not found.' }
+            Assert-PortalRequestVisible -Request $req -User $u
+            try {
+                Add-PortalRcaRequest -Id $id -RequestId $req.id -User $u
+                if ($body['import']) { Import-PortalRcaRequest -Id $id -Request $req -User $u } else { [ordered]@{ linked = $req.id } }
+            }
+            catch { New-PortalApiError -Status 422 -Message $_.Exception.Message }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
+    }
+    # The exact text that would be sent; its hash authorises POST .../ai
+    Add-PodeRoute -Method Post -Path "$bp/api/rca/:id/ai/preview" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $c = Get-PortalRcaCaseFor -Id $id -User $u
+            $set = Get-PortalRcaSettings
+            if (-not (Test-PortalRcaAiAccess -Settings $set -User $u)) { New-PortalApiError -Status 403 -Message 'The AI is not enabled for your role.' }
+            if (([string]$body['message']).Length -gt 6000) { New-PortalApiError -Status 422 -Message 'The message is limited to 6000 characters.' }
+            $p = New-PortalRcaPrompt -Case $c -Events @(Get-PortalRcaEvents -Id $id) -Message ([string]$body['message']) -Settings $set
+            [ordered]@{ hash = $p.hash; system = $p.system; text = $p.user; events = $p.events; mask = @($p.mask); anonymize = [bool]$set.anonymize; service = ([uri]$set.baseUrl).Host; model = $set.model; webSearch = ($set.webSearch -and $set.provider -eq 'anthropic'); domains = @($set.domains) }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
+    }
+    Add-PodeRoute -Method Post -Path "$bp/api/rca/:id/ai" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $c = Get-PortalRcaCaseFor -Id $id -User $u
+            try { Start-PortalRcaAi -Id $id -Message ([string]$body['message']) -ApprovedHash ([string]$body['hash']) -User $u } catch { New-PortalApiError -Status 409 -Message $_.Exception.Message }
+            [ordered]@{ started = $true }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
+    }
+    Add-PodeRoute -Method Get -Path "$bp/api/rca/:id/report/:format" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']; $format = $WebEvent.Parameters['format']
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $c = Get-PortalRcaCaseFor -Id $id -User $u
+            if ($format -notin 'html', 'docx') { New-PortalApiError -Status 404 -Message 'Unknown report format.' }
+            $m = New-PortalRcaReportModel -Case $c -Events @(Get-PortalRcaEvents -Id $id) -Organization ([string](Get-PortalBranding).organization)
+            Write-PortalAudit -Actor $u.username -Action 'rca.report' -Target $id -Details @{ format = $format }
+            if ($format -eq 'html') { @{ html = (ConvertTo-PortalRcaHtml -Model $m) } } else { @{ docx = (ConvertTo-PortalRcaDocx -Model $m) } }
+        }
+        if ($r.Status -ne 200) { Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status; return }
+        Set-PodeHeader -Name 'X-Content-Type-Options' -Value 'nosniff'
+        if ($format -eq 'html') {
+            Set-PodeHeader -Name 'Content-Security-Policy' -Value "default-src 'none'; style-src 'unsafe-inline'"
+            Write-PodeTextResponse -Value $r.Body.html -ContentType 'text/html; charset=utf-8'
+        }
+        else {
+            Set-PodeHeader -Name 'Content-Disposition' -Value "attachment; filename=$id.docx"
+            Write-PodeTextResponse -Bytes $r.Body.docx -ContentType 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        }
+    }
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/rca" -Authentication $authName -ScriptBlock {
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
+            param($u)
+            $l = Get-PortalRcaLibrary
+            [ordered]@{ settings = (Get-PortalRcaSettings); roles = @(Get-PortalRoleList); rules = @($l.rules).Count; references = $l.references.Count; ruleErrors = @($l.errors) }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
+    }
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/rca" -Authentication $authName -ScriptBlock {
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -RequireReauth -Action {
+            param($u)
+            try { [ordered]@{ settings = (Set-PortalRcaSettings -InputData $body -Actor $u.username) } } catch { New-PortalApiError -Status 422 -Message $_.Exception.Message }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
+    }
+    #endregion
 
     #region API: migration waves ----------------------------------------------------------------------------
     # Waves and their ordered steps (Portal.Migration). Steps run as normal requests, created only through these routes.

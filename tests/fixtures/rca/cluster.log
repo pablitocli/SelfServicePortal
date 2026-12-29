@@ -1,0 +1,6 @@
+[=== Cluster Logs ===]
+00000f3c.00001a2c::2026/12/01-03:41:07.112 INFO  [NODE] Node 1: heartbeats from node 2 are late
+00000f3c.00001a2c::2026/12/01-03:41:19.480 WARN  [CHANNEL 10.20.30.12:~3343~] failure, status WSAETIMEDOUT(10060)
+00000f3c.00001b10::2026/12/01-03:41:20.015 ERR   [NODE] Cluster node 'SQLPRD02' was removed from the active failover cluster membership
+00000f3c.00001b10::2026/12/01-03:41:21.300 INFO  [RCM] move of group AG_FINANCE from SQLPRD02(2) to SQLPRD01(1)
+00000f3c.00001b10::2026/11/30-01:00:00.000 INFO  [RCM] outside the window

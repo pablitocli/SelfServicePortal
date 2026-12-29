@@ -1,0 +1,5 @@
+"TimeCreated","MachineName","LogName","ProviderName","Id","LevelDisplayName","Message"
+"2026-12-01T03:41:20.1000000Z","SQLPRD01.contoso.lab","System","Microsoft-Windows-FailoverClustering","1135","Critical","Se quitó el nodo de clúster 'SQLPRD02' de la pertenencia al clúster de conmutación por error activo."
+"2026-12-01T03:41:22.0000000Z","SQLPRD01.contoso.lab","System","Microsoft-Windows-FailoverClustering","1069","Error","Error del recurso de clúster 'AG_FINANCE' de tipo 'SQL Server Availability Group'."
+"2026-12-01T03:42:00.0000000Z","SQLPRD02.contoso.lab","System","Microsoft-Windows-Time-Service","129","Warning","NtpClient was unable to set a domain peer"
+"2026-12-01T03:20:00.0000000Z","SQLPRD02.contoso.lab","Application","Windows Error Reporting","1001","Information","Fault bucket 123, type 5"
