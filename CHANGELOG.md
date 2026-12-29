@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Item *Guest events for RCA* (`rca-guest-events`): Windows or Linux events of a VM around an incident, through VMware Tools.
 
 ### Fixed
+- **Windows: saving could fail with "Access to the path is denied"** when another process was reading the same file at that moment. Reads no longer block the replacement, and a write waits for the file.
 - **LDAP: accounts without mail or display name could not sign in** ("Index was outside the bounds of the array").
 - **Changing the secret path in Admin > Portal broke the pages until the restart**: they now keep using the path that the running server answers on.
 - A section opened while another one was still loading could be painted over by the first one.

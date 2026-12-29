@@ -77,7 +77,17 @@ function Read-PortalJson {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string] $Path)
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
-    $raw = [System.IO.File]::ReadAllText($Path)
+    # Shared for delete: on Windows a plain read would block a Write-PortalJson that replaces the file meanwhile.
+    $raw = $null
+    for ($i = 0; ; $i++) {
+        try {
+            $fs = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+            try { $raw = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8).ReadToEnd() } finally { $fs.Dispose() }
+            break
+        }
+        catch [System.IO.FileNotFoundException] { return $null }
+        catch [System.IO.IOException], [System.UnauthorizedAccessException] { if ($i -ge 20) { throw }; Start-Sleep -Milliseconds (25 + 5 * $i) }
+    }
     if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
     return ($raw | ConvertFrom-Json -AsHashtable -Depth 64)
 }
@@ -94,7 +104,14 @@ function Write-PortalJson {
     $tmp = Join-Path $dir (".{0}.{1}.tmp" -f (Split-Path -Leaf $Path), [guid]::NewGuid().ToString('N'))
     $json = $Value | ConvertTo-Json -Depth 64
     [System.IO.File]::WriteAllText($tmp, $json, [System.Text.UTF8Encoding]::new($false))
-    [System.IO.File]::Move($tmp, $Path, $true)
+    # Windows refuses to replace a file that another process (a reader, a backup, the antivirus) has open: wait for it.
+    for ($i = 0; ; $i++) {
+        try { [System.IO.File]::Move($tmp, $Path, $true); return }
+        catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+            if ($i -ge 30) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; throw }
+            Start-Sleep -Milliseconds (25 + 5 * $i)
+        }
+    }
 }
 
 function Invoke-PortalLock {
