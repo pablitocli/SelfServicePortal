@@ -883,6 +883,8 @@ function Complete-PortalRcaAi {
     [CmdletBinding()] param([Parameter(Mandatory)] [string] $Id, $Result, [string] $ErrorText, [string] $Message, [string] $By, [System.Collections.IDictionary] $Usage = @{})
     Invoke-PortalLock -Name "rca-$Id" -ScriptBlock {
         $c = Get-PortalRcaCase -Id $Id
+        # Before the state changes: once the case is idle a new request can be written with this name.
+        Remove-Item -LiteralPath (Join-Path (Get-RcaDir $Id) 'ai-request.json') -ErrorAction SilentlyContinue
         if ($ErrorText) { $c.ai['state'] = 'failed'; $c.ai['error'] = $ErrorText }
         else {
             $c.ai['state'] = 'idle'; $c.ai['error'] = ''
@@ -890,7 +892,6 @@ function Complete-PortalRcaAi {
         }
         Save-RcaCase $c
     } | Out-Null
-    Remove-Item -LiteralPath (Join-Path (Get-RcaDir $Id) 'ai-request.json') -ErrorAction SilentlyContinue
 }
 
 function Get-PortalRcaView {
