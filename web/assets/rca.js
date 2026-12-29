@@ -343,7 +343,7 @@
 
   /* ---------------- Admin > RCA ---------------- */
   const AUTH = { key: 'API key', bearer: 'API key or token (Bearer)', apikey: 'API key (api-key header)', basic: 'User and password', none: 'No credential' };
-  async function adminTab(el, editing) {
+  async function adminTab(el, editing, tested) {
     const d = await P().api('api/admin/rca'); const s = d.settings;
     const cat = {}; d.catalog.forEach((x) => { cat[x.id] = x; });
     let cur = editing || s.active;
@@ -381,7 +381,7 @@
           <div class="field" id="aUserF"><label for="aUser">User name</label><input id="aUser" type="text" autocomplete="off" value="${esc(e.username)}"></div>
           <div class="field" id="aKeyF"><label for="aKey" id="aKeyL"></label><input id="aKey" type="password" autocomplete="new-password" placeholder="${e.keySet ? 'Saved. Write a new one to replace it.' : 'Not set'}"><div class="help">Encrypted in the vault (${esc(e.keyId)}).</div></div>
           <div class="field"><label for="aCtx">Context (tokens)</label><input id="aCtx" type="number" min="8000" max="2000000" value="${esc(e.contextTokens)}"><div class="help">The portal sends only what fits. It must not be more than the model accepts.</div></div></div>
-        ${testHtml(t)}`;
+        ${tested === cur ? '' : testHtml(t)}`;
       const sync = () => { const v = $('aAuth').value; $('aUserF').hidden = v !== 'basic'; $('aKeyF').hidden = v === 'none'; $('aKeyL').textContent = v === 'basic' ? 'Password' : 'API key'; };
       $('aAuth').addEventListener('change', sync); sync();
       $('aUse').textContent = cur === s.active ? 'Save' : 'Save and use this engine';
@@ -414,7 +414,7 @@
           t = await P().api(`api/admin/rca/test/${id}`, { background: true });
         }
         if (!location.hash.includes('admin/rca')) return;
-        await adminTab(el, id);
+        await adminTab(el, id, id);
         if (t.state === 'none') { $('aMsg').innerHTML = '<div class="alert alert-err">The test ended without a result. See the logs of the portal.</div>'; } else $('aMsg').innerHTML = testHtml(t);
       } catch (e) { if ($('aMsg')) { show('err', e.message); busy(false); } }
     });
