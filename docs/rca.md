@@ -53,13 +53,35 @@ Disabled by default. **Admin > RCA**:
 
 | Setting | Notes |
 |---|---|
-| Service | *Claude API*, or any *OpenAI-compatible* service, such as a local model with Ollama. `http://` is only accepted on your own network. |
-| API key | Encrypted in the vault (`rca-ai-key`). The owner of the key pays for the use, web searches included. |
 | Anonymisation | Server names, addresses, accounts, mail and domains are replaced by `HOST-1`, `IP-1`... and restored in the answer |
-| Sites it may search | Only these domains (Claude API) |
+| Sites it may search | Only these domains, with the engines that search |
 | Who can use it | Approver and Admin by default |
 
-Before each analysis the user sees the exact text. The portal sends that text only: if the case changes after the preview, it must be reviewed again. Anonymisation cannot recognise everything in free text (a customer name in a sentence), so read the preview. Get the approval of your organization before sending evidence to an external service, or use a local model.
+### Engines
+
+Choose the engine to configure, enter its values and press **Save and test**. The test sends a fixed question, never case data, and lists the models of the service. **Save and use this engine** puts it in use. Each engine keeps its own address, model and credential, so you can prepare one while another is working.
+
+| Engine | Address | Credential | Searches the vendor sites |
+|---|---|---|---|
+| Claude Platform | `https://api.anthropic.com` | API key | Yes |
+| Claude in Amazon Bedrock | `https://bedrock-mantle.<region>.api.aws/anthropic` | Bedrock API key | No |
+| Claude in Microsoft Foundry | `https://<resource>.services.ai.azure.com/anthropic` | Key of the resource; the model is the deployment name | Yes |
+| OpenAI | `https://api.openai.com/v1` | API key | No |
+| Azure OpenAI | `https://<resource>.openai.azure.com/openai/v1` | Key of the resource; the model is the deployment name | No |
+| Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | API key | No |
+| Ollama | `http://<server>:11434` | None, or the one of your reverse proxy | No |
+| Dedicated server (vLLM, LM Studio, LiteLLM...) | `https://<server>/v1` | Token, `api-key` header, user and password, or none | No |
+
+- Credentials are encrypted in the vault (`rca-ai-<engine>`). A saved credential is only sent to the address it was entered for: if the address changes, enter it again. The owner of the key pays for the use, web searches included.
+- `http://` is only accepted for servers of your own network.
+- **Context** is the number of tokens that the model accepts. If a case is larger, the portal leaves out the least important events and the preview says how many are included. With Ollama the portal requests that context, and discards the answer if the model was loaded with less. More context needs more memory.
+- IAM signatures (Bedrock) and Entra ID or Google Cloud sign-in are not supported: use an API key.
+
+The RCA section always shows the engine in use, its model, and whether it is on your own network or is an external service. Each answer keeps the engine that wrote it, and so does the report.
+
+### What is sent
+
+Before each analysis the user sees the exact text. The portal sends that text only: if the case changes after the preview, it must be reviewed again. Anonymisation cannot recognise everything in free text (a customer name in a sentence), so read the preview. Get the approval of your organization before sending evidence to an external service, or use an engine on your own network.
 
 The answer is checked: events that do not exist and links that are neither in the library, nor imported, nor found by the search are removed; *confirmed* needs events of two sources. The commands it proposes are not executed by the portal.
 

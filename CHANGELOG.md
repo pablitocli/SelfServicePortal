@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - **Root cause analysis (RCA)**, a new section of the portal. Cases with evidence from vCenter, ESXi, Windows, Failover Cluster, SQL Server, Ubuntu / AlmaLinux and Veeam in one UTC timeline; 29 rules that separate causes from consequences, each with its evidence, and links to the official documentation; the exact read-only command for the evidence that is missing; report in Word and HTML. See [docs/rca.md](docs/rca.md).
-- **AI for RCA, optional and disabled by default** (Admin > RCA): Claude API with search limited to the vendor sites, or a local model through an OpenAI-compatible service. Names and addresses are replaced before sending, the user approves the exact text, and events or links that do not exist are removed from the answer.
+- **AI for RCA, optional and disabled by default** (Admin > RCA). Eight engines, each with its own address, model and credential in the vault: Claude Platform, Claude in Amazon Bedrock and Microsoft Foundry, OpenAI, Azure OpenAI, Google Gemini, Ollama, and any OpenAI-compatible server. Connection test, and the engine in use is shown in the RCA section, in each answer and in the report. Names and addresses are replaced before sending, the user approves the exact text, and events or links that do not exist are removed from the answer.
 - Item *Guest events for RCA* (`rca-guest-events`): Windows or Linux events of a VM around an incident, through VMware Tools.
 
 ### Fixed

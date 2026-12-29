@@ -62,7 +62,7 @@ if ($IsWindows) {
 
 Import-Module Pode -MinimumVersion 2.10.0 -ErrorAction Stop
 $portalModules = 'Portal.Core', 'Portal.Security', 'Portal.Vault', 'Portal.Identity', 'Portal.Auth', 'Portal.Data', 'Portal.Catalog', 'Portal.Jobs', 'Portal.Migration', 'Portal.Service',
-                 'Portal.Storage', 'Portal.Sites', 'Portal.Cloud', 'Portal.Settings', 'Portal.Web', 'Portal.Rca', 'Portal.RcaReport' |
+                 'Portal.Storage', 'Portal.Sites', 'Portal.Cloud', 'Portal.Settings', 'Portal.Web', 'Portal.Rca', 'Portal.RcaAi', 'Portal.RcaReport' |
     ForEach-Object { Join-Path $root "modules/$_.psm1" }
 $portalModules | ForEach-Object { Import-Module $_ -Force }
 
@@ -479,7 +479,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
                                 verdict = $(if ($_.analysis) { $_.analysis.verdict } else { $null }) } })
                 timeZone = (Get-PortalRcaTimeZone).Id
                 rules = @($lib.rules).Count; references = $lib.references.Count; ruleErrors = @($lib.errors)
-                ai = [ordered]@{ enabled = [bool]$set.enabled; allowed = (Test-PortalRcaAiAccess -Settings $set -User $u) }
+                ai = [ordered]@{ enabled = [bool]$set.enabled; allowed = (Test-PortalRcaAiAccess -Settings $set -User $u); engine = (Get-PortalRcaEngineInfo -Settings $set) }
             }
         }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
@@ -591,8 +591,8 @@ Start-PodeServer -Threads 8 -RootPath $root {
             $set = Get-PortalRcaSettings
             if (-not (Test-PortalRcaAiAccess -Settings $set -User $u)) { New-PortalApiError -Status 403 -Message 'The AI is not enabled for your role.' }
             if (([string]$body['message']).Length -gt 6000) { New-PortalApiError -Status 422 -Message 'The message is limited to 6000 characters.' }
-            $p = New-PortalRcaPrompt -Case $c -Events @(Get-PortalRcaEvents -Id $id) -Message ([string]$body['message']) -Settings $set
-            [ordered]@{ hash = $p.hash; system = $p.system; text = $p.user; events = $p.events; mask = @($p.mask); anonymize = [bool]$set.anonymize; service = ([uri]$set.baseUrl).Host; model = $set.model; webSearch = ($set.webSearch -and $set.provider -eq 'anthropic'); domains = @($set.domains) }
+            try { $p = New-PortalRcaPrompt -Case $c -Events @(Get-PortalRcaEvents -Id $id) -Message ([string]$body['message']) -Settings $set } catch { New-PortalApiError -Status 422 -Message $_.Exception.Message }
+            [ordered]@{ hash = $p.hash; system = $p.system; text = $p.user; events = $p.events; totalEvents = $p.totalEvents; mask = @($p.mask); engine = (Get-PortalRcaEngineInfo -Settings $set); domains = @($set.domains) }
         }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
     }
@@ -633,7 +633,8 @@ Start-PodeServer -Threads 8 -RootPath $root {
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
             param($u)
             $l = Get-PortalRcaLibrary
-            [ordered]@{ settings = (Get-PortalRcaSettings); roles = @(Get-PortalRoleList); rules = @($l.rules).Count; references = $l.references.Count; ruleErrors = @($l.errors) }
+            $tests = [ordered]@{}; foreach ($e in Get-PortalRcaEngineCatalog) { $tests[$e.id] = Get-PortalRcaEngineTest -Engine $e.id }
+            [ordered]@{ settings = (Get-PortalRcaSettings); catalog = @(Get-PortalRcaEngineCatalog); tests = $tests; roles = @(Get-PortalRoleList); rules = @($l.rules).Count; references = $l.references.Count; ruleErrors = @($l.errors) }
         }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
     }
@@ -645,6 +646,24 @@ Start-PodeServer -Threads 8 -RootPath $root {
             try { [ordered]@{ settings = (Set-PortalRcaSettings -InputData $body -Actor $u.username) } } catch { New-PortalApiError -Status 422 -Message $_.Exception.Message }
         }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 30
+    }
+    # Starts the test of the saved values; the result is read with GET api/admin/rca/test/:engine
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/rca/test/:engine" -Authentication $authName -ScriptBlock {
+        $engine = $WebEvent.Parameters['engine']
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
+            param($u)
+            try { Start-PortalRcaEngineTest -Engine $engine -Actor $u.username } catch { New-PortalApiError -Status 422 -Message $_.Exception.Message }
+            [ordered]@{ started = $true }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status
+    }
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/rca/test/:engine" -Authentication $authName -ScriptBlock {
+        $engine = $WebEvent.Parameters['engine']
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
+            param($u)
+            try { Get-PortalRcaEngineTest -Engine $engine } catch { New-PortalApiError -Status 422 -Message $_.Exception.Message }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status
     }
     #endregion
 

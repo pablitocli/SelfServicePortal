@@ -118,6 +118,7 @@ Legend: **P** = public, **S** = signed-in (any role), **S\*** = signed-in and *r
 | POST | `/api/rca/:id/ai/preview`, `/api/rca/:id/ai` | roles of Admin > RCA | |
 | GET | `/api/rca/:id/report/:format` | S (`html`, `docx`) | |
 | GET, POST | `/api/admin/rca` | `connections.manage` | R (POST) |
+| GET, POST | `/api/admin/rca/test/:engine` | `connections.manage` (POST starts, GET reads the result) | |
 | POST | `/api/requests/:id/cancel` | S (requester or Admin) | |
 | POST | `/api/requests/:id/resubmit` | S (requester or Admin, finished request) | (R) item `security.requireReauth` |
 | GET | `/api/admin/catalog` | `catalog.manage` | |

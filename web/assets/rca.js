@@ -38,6 +38,12 @@
     return caseView(app, id, tab || 'analysis');
   }
 
+  /* Which engine answers, and whether the text leaves the network. */
+  function engineBar(e, extra) {
+    const inside = e.location === 'private';
+    return `<div class="rca-engine"><span class="muted">AI engine</span> <b>${esc(e.name)}</b> <span class="mono small">${esc(e.model)}</span> <span class="tag ${inside ? 'tag-auto' : 'tag-approval'}">${inside ? 'Own network' : 'External service'}</span> <span class="muted small">${esc(e.service)} &middot; ${e.webSearch ? 'searches the vendor sites' : 'no web search'} &middot; ${e.anonymize ? 'names replaced before sending' : 'real names are sent'}</span>${extra ? ` <span class="small rca-warn">${esc(extra)}</span>` : ''}</div>`;
+  }
+
   /* ---------------- cases ---------------- */
   async function list(app) {
     const d = await P().api('api/rca');
@@ -49,7 +55,8 @@
         <tbody>${d.cases.map((c) => `<tr class="click" data-id="${esc(c.id)}"><td><a href="#/rca/${esc(c.id)}"><b>${esc(c.title)}</b></a><div class="muted small">${esc(c.id)}${c.ticket ? ` &middot; ${esc(c.ticket)}` : ''}</div></td>
           <td>${esc(utc(c.incident).slice(0, 16))}</td><td>${esc(CAT[c.category] || c.category)}</td><td>${c.verdict ? `${pill(c.verdict.level)}<div class="small">${esc(c.verdict.text)}</div>` : '<span class="muted">No evidence yet</span>'}</td>
           <td>${esc(c.status)}</td><td>${esc(c.createdBy)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No cases yet. Open one with the time of the incident and the systems involved.</div>'}</div>
-      <p class="muted small">${esc(d.rules)} rules and ${esc(d.references)} vendor references. AI: ${d.ai.enabled ? (d.ai.allowed ? 'available' : 'enabled, not for your role') : 'not configured (Admin &gt; RCA)'}.</p>`;
+      <p class="muted small">${esc(d.rules)} rules and ${esc(d.references)} vendor references. </p>
+      ${d.ai.enabled ? engineBar(d.ai.engine, d.ai.allowed ? '' : 'Not enabled for your role.') : '<p class="muted small">AI engine: none. The rules work without it.</p>'}`;
     app.querySelectorAll('tr.click').forEach((tr) => tr.addEventListener('click', () => { location.hash = `#/rca/${tr.dataset.id}`; }));
   }
 
@@ -282,7 +289,7 @@
       el.innerHTML = `<div class="card card-pad"><p>The AI is not configured. The rules, the timeline and the report work without it.</p>${P().can('connections.manage') ? '<a class="btn" href="#/admin/rca">Configure it</a>' : '<p class="muted">An administrator can enable it in Admin &gt; RCA.</p>'}</div>`; return;
     }
     const can = a.allowed && c.status === 'Open';
-    el.innerHTML = `${a.turns.map((t) => `<section class="card card-pad">${t.message ? `<p class="rca-q">${esc(t.message)}</p>` : ''}${resultHtml(c, t.result)}<p class="muted small">${esc(t.by)}, ${esc(P().fmtDate(t.at))} &middot; ${esc(t.usage.model)} &middot; ${esc(t.usage.input + t.usage.output)} tokens${t.usage.searches ? ` &middot; ${esc(t.usage.searches)} searches` : ''}</p></section>`).join('')}
+    el.innerHTML = `${a.enabled ? engineBar(a.engine) : ''}${a.turns.map((t) => `<section class="card card-pad">${t.message ? `<p class="rca-q">${esc(t.message)}</p>` : ''}${resultHtml(c, t.result)}<p class="muted small">${esc(t.by)}, ${esc(P().fmtDate(t.at))} &middot; ${t.usage.engine ? `${esc(t.usage.engine)}, ` : ''}${esc(t.usage.model)} &middot; ${esc(t.usage.input + t.usage.output)} tokens${t.usage.searches ? ` &middot; ${esc(t.usage.searches)} searches` : ''}</p></section>`).join('')}
       ${a.state === 'failed' ? `<div class="alert alert-err">${esc(a.error)}</div>` : ''}
       ${a.state === 'running' ? '<section class="card card-pad"><span class="pill st-Running">Analysing</span> <span class="muted">It can take several minutes. You can leave this page.</span></section>'
         : can ? `<section class="card card-pad"><div class="field"><label for="aiMsg">${a.turns.length ? 'Answer or ask something' : 'Add context or a question (optional)'}</label><textarea id="aiMsg" rows="4" maxlength="6000" placeholder="${a.turns.length ? 'Paste here the output it asked for if it is short. Import logs in the Evidence tab.' : 'e.g. The switches were updated that night.'}"></textarea></div>
@@ -300,8 +307,9 @@
   }
   function preview(c, message, p) {
     const m = P().modal(`<h2 class="section-title">Review before sending</h2>
-      <p>This text goes to <b>${esc(p.service)}</b> (${esc(p.model)}).${p.webSearch ? ` It can search the web, only on: ${esc(p.domains.join(', '))}.` : ''}</p>
-      ${p.anonymize ? `<div class="alert alert-info">${p.mask.length} names and addresses were replaced. Customer names or data inside free text cannot always be recognised: read the text.</div>` : '<div class="alert alert-warn">Anonymisation is off: server names, addresses and accounts are sent as they are.</div>'}
+      ${engineBar(p.engine)}
+      <p>${esc(p.events)} of ${esc(p.totalEvents)} events of the case are included${p.events < p.totalEvents ? ': the most important ones that fit in the engine' : ''}.${p.engine.webSearch ? ` It can search the web, only on: ${esc(p.domains.join(', '))}.` : ''}</p>
+      ${p.engine.anonymize ? `<div class="alert alert-info">${p.mask.length} names and addresses were replaced. Customer names or data inside free text cannot always be recognised: read the text.</div>` : '<div class="alert alert-warn">Anonymisation is off: server names, addresses and accounts are sent as they are.</div>'}
       <textarea class="mono rca-prev" readonly aria-label="Text to send">${esc(p.text)}</textarea>
       ${p.mask.length ? `<details><summary>Replaced values (${p.mask.length}), only in the portal</summary><div class="rca-mask mono small">${p.mask.map((x) => `${esc(x.token)} = ${esc(x.real)}`).join('<br>')}</div></details>` : ''}
       <details><summary>Fixed instructions</summary><pre class="rca-cmd">${esc(p.system)}</pre></details>
@@ -334,35 +342,81 @@
   }
 
   /* ---------------- Admin > RCA ---------------- */
-  async function adminTab(el) {
+  const AUTH = { key: 'API key', bearer: 'API key or token (Bearer)', apikey: 'API key (api-key header)', basic: 'User and password', none: 'No credential' };
+  async function adminTab(el, editing) {
     const d = await P().api('api/admin/rca'); const s = d.settings;
+    const cat = {}; d.catalog.forEach((x) => { cat[x.id] = x; });
+    let cur = editing || s.active;
     const chk = (id, on, l) => `<label class="toggle"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${l}</label>`;
-    el.innerHTML = `<section class="card card-pad stack"><h2 class="section-title">AI service</h2><div id="aMsg"></div>
-      <p class="muted">The analysis works without AI. With it, users ask questions and get requests for the data that is missing. Every text is reviewed by the user before it is sent.</p>
+    const names = {}; d.catalog.forEach((x) => { names[x.id] = `${x.name}${x.id === s.active ? (s.enabled ? ' - in use' : ' - selected') : s.engines[x.id].configured ? ' - configured' : ''}`; });
+    const act = s.engines[s.active];
+    el.innerHTML = `<section class="card card-pad stack"><h2 class="section-title">AI engine</h2>
+      ${s.enabled ? engineBar({ name: act.name, model: act.model, service: act.host, location: act.location, webSearch: s.search, anonymize: s.anonymize }) : '<div class="alert alert-info">The AI is off. The analysis works without it. With it, users ask questions and get requests for the data that is missing.</div>'}
+      <div class="field"><label for="aEng">Engine to configure</label><select id="aEng">${opts(names, cur)}</select></div>
+      <div id="aEngine" class="stack"></div>
+      <h3>For every engine</h3>
       ${chk('aEn', s.enabled, 'Enable the AI')}
+      ${chk('aAnon', s.anonymize, 'Replace server names, addresses, accounts and domains before sending')}
+      ${chk('aWeb', s.webSearch, 'Search the official vendor sites, with the engines that can')}
       <div class="fields">
-        <div class="field"><label for="aProv">Service</label><select id="aProv">${opts({ anthropic: 'Claude API', openai: 'OpenAI-compatible (local model: Ollama, LM Studio, vLLM)' }, s.provider)}</select></div>
-        <div class="field"><label for="aModel">Model</label><input id="aModel" type="text" value="${esc(s.model)}"></div>
-        <div class="field"><label for="aUrl">Address</label><input id="aUrl" type="text" value="${esc(s.baseUrl)}"><div class="help">Local example: http://ollama.lab:11434/v1</div></div>
-        <div class="field"><label for="aKey">API key</label><input id="aKey" type="password" autocomplete="off" placeholder="${s.keySet ? 'Saved in the vault. Write a new one to replace it.' : 'Not set'}"><div class="help">Kept encrypted in the vault (${esc(s.keyId)}). The use is billed by the service to the owner of the key.</div></div>
         <div class="field"><label for="aLang">Language of the answers</label><input id="aLang" type="text" value="${esc(s.language)}"></div>
         <div class="field"><label for="aMax">Output limit (tokens)</label><input id="aMax" type="number" min="2000" max="64000" value="${esc(s.maxTokens)}"></div>
         <div class="field"><label for="aTime">Timeout (minutes)</label><input id="aTime" type="number" min="1" max="30" value="${esc(s.timeoutMinutes)}"></div>
         <div class="field"><label for="aSearch">Web searches per analysis</label><input id="aSearch" type="number" min="0" max="20" value="${esc(s.maxSearches)}"></div>
         <div class="field wide"><label for="aDom">Sites it may search</label><textarea id="aDom" rows="3" class="mono">${esc(s.domains.join('\n'))}</textarea></div></div>
-      ${chk('aAnon', s.anonymize, 'Replace server names, addresses, accounts and domains before sending')}
-      ${chk('aWeb', s.webSearch, 'Search the official vendor sites (Claude API)')}
       <div><b>Who can use it</b><div class="checks">${d.roles.map((r) => `<label class="toggle"><input type="checkbox" name="aRole" value="${esc(r)}" ${s.roles.includes(r) ? 'checked' : ''}> ${esc(r)}</label>`).join('')}</div></div>
-      <div><button class="btn btn-primary" id="aSave">Save</button></div></section>
+      <div id="aMsg" role="status"></div>
+      <div class="actions"><button class="btn btn-primary" id="aUse"></button><button class="btn" id="aTest">Save and test</button></div></section>
       <section class="card card-pad rca-gap"><h2 class="section-title">Rule library</h2><p>${esc(d.rules)} rules and ${esc(d.references)} vendor references. Add your own as JSON files in <span class="mono">data/rca/rules</span> (see docs/rca.md).</p>${d.ruleErrors.length ? `<div class="alert alert-err">${esc(d.ruleErrors.join('; '))}</div>` : ''}</section>`;
-    $('aProv').addEventListener('change', () => { if ($('aProv').value === 'anthropic') $('aUrl').value = 'https://api.anthropic.com'; else if ($('aUrl').value.includes('anthropic')) { $('aUrl').value = 'http://localhost:11434/v1'; $('aModel').value = ''; } });
-    $('aSave').addEventListener('click', async (ev) => {
-      const b = ev.currentTarget; b.disabled = true;
-      const body = { enabled: $('aEn').checked, provider: $('aProv').value, model: $('aModel').value, baseUrl: $('aUrl').value, language: $('aLang').value, maxTokens: $('aMax').value, timeoutMinutes: $('aTime').value, maxSearches: $('aSearch').value,
+    const show = (kind, text) => { $('aMsg').innerHTML = `<div class="alert alert-${kind}">${esc(text)}</div>`; };
+    const testHtml = (t) => (t.state === 'done' ? `<div class="alert alert-${t.ok ? 'ok' : t.message.startsWith('Connected') ? 'info' : 'err'}">Last test, ${esc(P().fmtDate(t.at))}: ${esc(t.message)}</div>` : '');
+    const engine = () => {
+      const c = cat[cur]; const e = s.engines[cur]; const t = d.tests[cur] || {};
+      const models = [...new Set([...(t.models || []), ...c.models])];
+      $('aEngine').innerHTML = `<p class="muted">${esc(c.help)}</p>
+        <div class="fields">
+          <div class="field"><label for="aUrl">Address</label><input id="aUrl" type="text" class="mono" autocomplete="off" value="${esc(e.baseUrl)}" placeholder="${esc(c.example)}"><div class="help">Example: ${esc(c.example)}</div></div>
+          <div class="field"><label for="aModel">Model</label><input id="aModel" type="text" list="aModels" autocomplete="off" value="${esc(e.model)}"><datalist id="aModels">${models.map((m) => `<option value="${esc(m)}"></option>`).join('')}</datalist><div class="help">${models.length ? `Suggestions: ${esc(models.slice(0, 4).join(', '))}${models.length > 4 ? '...' : ''}` : 'Leave it empty and test the connection to list the models.'}</div></div>
+          <div class="field"><label for="aAuth">Sign-in</label><select id="aAuth">${opts(Object.fromEntries(c.auth.map((k) => [k, AUTH[k]])), e.auth)}</select></div>
+          <div class="field" id="aUserF"><label for="aUser">User name</label><input id="aUser" type="text" autocomplete="off" value="${esc(e.username)}"></div>
+          <div class="field" id="aKeyF"><label for="aKey" id="aKeyL"></label><input id="aKey" type="password" autocomplete="new-password" placeholder="${e.keySet ? 'Saved. Write a new one to replace it.' : 'Not set'}"><div class="help">Encrypted in the vault (${esc(e.keyId)}).</div></div>
+          <div class="field"><label for="aCtx">Context (tokens)</label><input id="aCtx" type="number" min="8000" max="2000000" value="${esc(e.contextTokens)}"><div class="help">The portal sends only what fits. It must not be more than the model accepts.</div></div></div>
+        ${testHtml(t)}`;
+      const sync = () => { const v = $('aAuth').value; $('aUserF').hidden = v !== 'basic'; $('aKeyF').hidden = v === 'none'; $('aKeyL').textContent = v === 'basic' ? 'Password' : 'API key'; };
+      $('aAuth').addEventListener('change', sync); sync();
+      $('aUse').textContent = cur === s.active ? 'Save' : 'Save and use this engine';
+    };
+    engine();
+    $('aEng').addEventListener('change', () => { cur = $('aEng').value; $('aMsg').innerHTML = ''; engine(); });
+    const save = (activate) => {
+      const body = { engine: cur, activate, baseUrl: $('aUrl').value, model: $('aModel').value, auth: $('aAuth').value, username: $('aUser').value, contextTokens: $('aCtx').value,
+        enabled: $('aEn').checked, language: $('aLang').value, maxTokens: $('aMax').value, timeoutMinutes: $('aTime').value, maxSearches: $('aSearch').value,
         domains: $('aDom').value, anonymize: $('aAnon').checked, webSearch: $('aWeb').checked, roles: [...document.querySelectorAll('input[name="aRole"]:checked')].map((e) => e.value) };
-      if ($('aKey').value) body.apiKey = $('aKey').value;
-      try { await P().api('api/admin/rca', { method: 'POST', body }); P().toast('Saved.'); await adminTab(el); }
-      catch (e) { $('aMsg').innerHTML = `<div class="alert alert-err">${esc(e.message)}</div>`; b.disabled = false; }
+      /* A test must not switch on an engine that is not complete yet. */
+      if (!activate) body.enabled = s.enabled;
+      if ($('aKey').value && $('aAuth').value !== 'none') body.apiKey = $('aKey').value;
+      return P().api('api/admin/rca', { method: 'POST', body });
+    };
+    const busy = (on) => { $('aUse').disabled = on; $('aTest').disabled = on; $('aEng').disabled = on; };
+    $('aUse').addEventListener('click', async () => {
+      busy(true);
+      try { await save(true); P().toast('Saved.'); await adminTab(el, cur); } catch (e) { show('err', e.message); busy(false); }
+    });
+    $('aTest').addEventListener('click', async () => {
+      const id = cur; busy(true);
+      try {
+        await save(false); show('info', 'Testing. A local model can take minutes to load.');
+        await P().api(`api/admin/rca/test/${id}`, { method: 'POST' });
+        let t = { state: 'running' };
+        while (t.state === 'running') {
+          await new Promise((r) => { setTimeout(r, 1500); });
+          if (!$('aTest') || !location.hash.includes('admin/rca')) return;
+          t = await P().api(`api/admin/rca/test/${id}`, { background: true });
+        }
+        if (!location.hash.includes('admin/rca')) return;
+        await adminTab(el, id);
+        if (t.state === 'none') { $('aMsg').innerHTML = '<div class="alert alert-err">The test ended without a result. See the logs of the portal.</div>'; } else $('aMsg').innerHTML = testHtml(t);
+      } catch (e) { if ($('aMsg')) { show('err', e.message); busy(false); } }
     });
   }
 

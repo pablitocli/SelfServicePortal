@@ -682,58 +682,7 @@ function Import-PortalRcaRequest {
 
 #endregion
 
-#region AI: settings, anonymisation, context ---------------------------------------------------------------------
-
-$script:AiKeyId = 'rca-ai-key'
-$script:DefaultDomains = @('learn.microsoft.com', 'support.microsoft.com', 'knowledge.broadcom.com', 'techdocs.broadcom.com', 'veeam.com', 'documentation.ubuntu.com', 'ubuntu.com', 'almalinux.org')
-
-function Get-PortalRcaSettings {
-    <# data/rca/settings.json over the defaults. The API key lives in the vault, never here. #>
-    [CmdletBinding()] param()
-    $d = [ordered]@{ enabled = $false; provider = 'anthropic'; baseUrl = 'https://api.anthropic.com'; model = 'claude-sonnet-5-6'; anonymize = $true; webSearch = $true; maxSearches = 5; language = 'English'; roles = @('Approver', 'Admin'); domains = @($script:DefaultDomains); maxTokens = 16000; timeoutMinutes = 10 }
-    $s = Read-PortalJson -Path (Join-Path (Get-PortalPath -Name Rca) 'settings.json')
-    if ($s) { foreach ($k in @($s.Keys)) { if ($d.Contains($k) -and $null -ne $s[$k]) { $d[$k] = $s[$k] } } }
-    $e = Get-PortalVaultEntry -Id $script:AiKeyId
-    $d['keySet'] = [bool]$e; $d['keyId'] = $script:AiKeyId
-    return $d
-}
-
-function Set-PortalRcaSettings {
-    [CmdletBinding()] param([Parameter(Mandatory)] $InputData, [Parameter(Mandatory)] [string] $Actor)
-    $c = Get-PortalRcaSettings
-    foreach ($k in 'enabled', 'anonymize', 'webSearch') { if ($InputData.Contains($k)) { $c[$k] = [bool]$InputData[$k] } }
-    foreach ($k in 'provider', 'baseUrl', 'model', 'language') { if ($InputData.Contains($k)) { $c[$k] = ([string]$InputData[$k]).Trim() } }
-    foreach ($k in 'maxSearches', 'maxTokens', 'timeoutMinutes') { if ($InputData.Contains($k)) { $n = 0; if (-not [int]::TryParse([string]$InputData[$k], [ref]$n)) { throw "$k must be a number." }; $c[$k] = $n } }
-    if ($InputData.Contains('roles')) { $c['roles'] = @(@($InputData['roles']) | Where-Object { $_ }) }
-    if ($InputData.Contains('domains')) { $c['domains'] = @((([string](@($InputData['domains']) -join "`n")) -split '[\s,;]+') | Where-Object { $_ } | ForEach-Object { $_.ToLowerInvariant() } | Select-Object -Unique) }
-    if ($c.provider -notin 'anthropic', 'openai') { throw 'Provider must be anthropic or openai (OpenAI-compatible, for local models).' }
-    if ($c.provider -eq 'anthropic' -and -not $c.baseUrl) { $c.baseUrl = 'https://api.anthropic.com' }
-    if ($c.baseUrl -notmatch '^https?://[A-Za-z0-9.\-\[\]:]+(/[A-Za-z0-9._/-]*)?$') { throw 'The service address is not valid (for example https://api.anthropic.com or http://ollama.lab:11434/v1).' }
-    # Plain HTTP only for a server of your own: evidence and key must not cross the Internet in clear.
-    if ($c.baseUrl -match '^http://') {
-        $h = ([uri]$c.baseUrl).Host; $ip = $null
-        $private = $h -eq 'localhost' -or $h -notmatch '\.' -or $h -match '\.(lab|local|lan|internal|corp|home\.arpa)$' -or ([System.Net.IPAddress]::TryParse($h.Trim('[', ']'), [ref]$ip) -and (Test-PortalIpInCidr -Ip $ip.ToString() -Cidr '127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '::1/128', 'fc00::/7'))
-        if (-not $private) { throw 'http:// is only accepted for a server on your own network. Use https://.' }
-    }
-    if ($c.model -notmatch '^[A-Za-z0-9][A-Za-z0-9._:/-]{1,100}$') { throw 'The model name is not valid.' }
-    if ($c.language -notmatch '^[\p{L} ()-]{2,40}$') { throw 'The language is not valid.' }
-    if ($c.maxSearches -lt 0 -or $c.maxSearches -gt 20) { throw 'Searches per analysis: 0 to 20.' }
-    if ($c.maxTokens -lt 2000 -or $c.maxTokens -gt 64000) { throw 'Output limit: 2000 to 64000 tokens.' }
-    if ($c.timeoutMinutes -lt 1 -or $c.timeoutMinutes -gt 30) { throw 'Timeout: 1 to 30 minutes.' }
-    foreach ($r in $c.roles) { if ((Get-PortalRoleList) -notcontains $r) { throw "Unknown role '$r'." } }
-    foreach ($d in $c.domains) { if ($d -notmatch '^[a-z0-9][a-z0-9.-]+\.[a-z]{2,}(/[A-Za-z0-9._/-]*)?$') { throw "'$d' is not a valid domain." } }
-    if ([string](Get-RV $InputData 'apiKey' '')) {
-        Set-PortalVaultEntry -Id $script:AiKeyId -Name 'RCA AI service key' -Type ApiToken -Secret ([string]$InputData['apiKey']) -Target $c.baseUrl -Scope @{ system = $true } -Actor $Actor -New:(-not (Get-PortalVaultEntry -Id $script:AiKeyId))
-        $c['keySet'] = $true
-    }
-    if ($c.enabled -and $c.provider -eq 'anthropic' -and -not $c.keySet) { throw 'Enter the API key before enabling the AI.' }
-    $save = [ordered]@{}; foreach ($k in $c.Keys) { if ($k -notin 'keySet', 'keyId') { $save[$k] = $c[$k] } }
-    Write-PortalJson -Path (Join-Path (Get-PortalPath -Name Rca) 'settings.json') -Value $save
-    Write-PortalAudit -Actor $Actor -Action 'rca.settings' -Target 'rca' -Details @{ enabled = $c.enabled; provider = $c.provider; model = $c.model; anonymize = $c.anonymize; keyChanged = [bool](Get-RV $InputData 'apiKey' '') }
-    return (Get-PortalRcaSettings)
-}
-
-function Test-PortalRcaAiAccess { param($Settings, $User) return ([bool]$Settings.enabled -and (Test-PortalRole -User $User -Role ([string[]]@($Settings.roles)))) }
+#region AI: anonymisation, context (engines and settings: Portal.RcaAi) ---------------------------------------------------------------------
 
 function New-PortalRcaMask {
     <#
@@ -828,7 +777,7 @@ function New-PortalRcaPrompt {
     & $ln "`n# Request"
     & $ln $(if ($Message) { $Message } else { 'Analyse the incident: find the root cause and ask for what is missing.' })
     $user = Protect-PortalRcaText -Text $sb.ToString() -Mask $mask
-    $tools = if ($Settings.webSearch -and $Settings.provider -eq 'anthropic') { "You can search the web, limited to the official sites of the vendors. Never put a token (HOST-1, IP-1...) in a search." } else { 'You cannot search the web.' }
+    $tools = if ($Settings.search) { "You can search the web, limited to the official sites of the vendors. Never put a token (HOST-1, IP-1...) in a search." } else { 'You cannot search the web.' }
     $system = @"
 You are a senior infrastructure engineer who performs root cause analysis on VMware vSphere, Veeam, Windows Server, SQL Server, Ubuntu and AlmaLinux.
 Rules:
@@ -848,8 +797,17 @@ Answer with one JSON object and nothing else:
  "requests": [{"what": "", "where": "", "command": "", "why": ""}],
  "actions": [{"action": "", "type": "corrective|preventive", "reason": ""}]}
 "@
-    $hash = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes("$system`n$user`n$($Settings.provider)|$($Settings.baseUrl)|$($Settings.model)")))
-    return [ordered]@{ system = $system; user = $user; mask = @($mask); hash = $hash; events = $pick.Count; masked = @($mask).Count }
+    # A text over the context of the model is cut or refused by the service: leave out the events of least weight instead.
+    # 3 characters per token is a careful estimate for logs.
+    $room = ([int]$Settings.contextTokens - [int]$Settings.maxTokens) * 3; $over = $system.Length + $user.Length - $room
+    if ($over -gt 0) {
+        $evChars = 0; foreach ($e in $pick) { $evChars += [math]::Min(300, ([string]$e.msg).Length) + 80 }
+        $next = [int][math]::Floor($pick.Count * (1 - ($over * 1.1 / [math]::Max(1, $evChars)))); if ($next -ge $pick.Count) { $next = $pick.Count - 1 }
+        if ($next -lt [math]::Min(20, $pick.Count)) { throw "The case does not fit in the context of $($Settings.engineName) ($($Settings.contextTokens) tokens). Remove imported documents, narrow the window, or raise the context in Admin > RCA." }
+        return (New-PortalRcaPrompt -Case $Case -Events $Events -Message $Message -Settings $Settings -MaxEvents $next)
+    }
+    $hash = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes("$system`n$user`n$($Settings.engine)|$($Settings.baseUrl)|$($Settings.model)")))
+    return [ordered]@{ system = $system; user = $user; mask = @($mask); hash = $hash; events = $pick.Count; totalEvents = @($Events).Count; masked = @($mask).Count }
 }
 
 function ConvertFrom-PortalRcaAnswer {
@@ -900,13 +858,13 @@ function Start-PortalRcaAi {
         if ((Get-RcaAiState $c) -eq 'running') { throw 'An analysis is already running for this case.' }
         $p = New-PortalRcaPrompt -Case $c -Events @(Get-PortalRcaEvents -Id $Id) -Message $Message -Settings $set
         if ($p.hash -ne $ApprovedHash) { throw 'The case or the settings changed after the preview. Review the text again before sending it.' }
-        Write-PortalJson -Path (Join-Path (Get-RcaDir $Id) 'ai-request.json') -Value ([ordered]@{ system = $p.system; user = $p.user; mask = $p.mask; message = $Message; by = $User.username; at = (Get-PortalTimestamp); hash = $p.hash })
+        Write-PortalJson -Path (Join-Path (Get-RcaDir $Id) 'ai-request.json') -Value ([ordered]@{ system = $p.system; user = $p.user; mask = $p.mask; message = $Message; by = $User.username; at = (Get-PortalTimestamp); hash = $p.hash; engine = "$($set.engine)|$($set.baseUrl)|$($set.model)" })
         $script = Join-Path (Get-PortalPath -Name Automation) 'Invoke-RcaAnalysis.ps1'
         $proc = Start-PortalProcess -Script $script -Arguments @('-CaseId', $Id) -LogBase (Join-Path (Get-PortalPath -Name JobLogs) $Id)
         $c.ai['state'] = 'running'; $c.ai['error'] = ''; $c.ai['pid'] = $proc.Id; $c.ai['startedAt'] = Get-PortalTimestamp; $c.ai['by'] = $User.username
         Save-RcaCase $c
     } | Out-Null
-    Write-PortalAudit -Actor $User.username -Action 'rca.ai' -Target $Id -Details @{ provider = $set.provider; model = $set.model; anonymized = [bool]$set.anonymize; hash = $ApprovedHash }
+    Write-PortalAudit -Actor $User.username -Action 'rca.ai' -Target $Id -Details @{ engine = $set.engine; address = $set.baseUrl; model = $set.model; anonymized = [bool]$set.anonymize; hash = $ApprovedHash }
 }
 
 function Get-RcaAiState {
@@ -941,7 +899,7 @@ function Get-PortalRcaView {
     $v = [ordered]@{}; foreach ($k in $Case.Keys) { if ($k -ne 'ai') { $v[$k] = $Case[$k] } }
     $st = Get-RcaAiState $Case; $set = Get-PortalRcaSettings
     $v['ai'] = [ordered]@{ state = $(if ($st -eq 'lost') { 'failed' } else { $st }); error = $(if ($st -eq 'lost') { 'The analysis process ended unexpectedly. Try again.' } else { [string](Get-RV $Case.ai 'error' '') }); startedAt = (Get-RV $Case.ai 'startedAt'); turns = @(Get-RV $Case.ai 'turns' @())
-                           enabled = [bool]$set.enabled; allowed = (Test-PortalRcaAiAccess -Settings $set -User $User); provider = $set.provider; model = $set.model; anonymize = [bool]$set.anonymize; service = ([uri]$set.baseUrl).Host }
+                           enabled = [bool]$set.enabled; allowed = (Test-PortalRcaAiAccess -Settings $set -User $User); engine = (Get-PortalRcaEngineInfo -Settings $set) }
     $tz = Get-PortalRcaTimeZone; $v['timeZone'] = $tz.Id
     $v['incidentLocal'] = [TimeZoneInfo]::ConvertTime((ConvertFrom-RcaIso $Case.incident), $tz).ToString('yyyy-MM-dd HH:mm', $script:Inv)
     $v['canDelete'] = ($Case.createdBy.username -eq $User.username -or (Test-PortalRole -User $User -Role 'Admin'))
@@ -952,5 +910,5 @@ function Get-PortalRcaView {
 
 Export-ModuleMember -Function Get-PortalRcaTimeZone, Get-PortalRcaCaseFor, Get-PortalRcaSourceGuess, ConvertFrom-PortalRcaEvidence, Get-PortalRcaLibrary, Invoke-PortalRcaRules, Get-PortalRcaCase, Get-PortalRcaEvents, Get-PortalRcaCaseList,
     Test-PortalRcaAccess, New-PortalRcaCase, Set-PortalRcaCase, Add-PortalRcaEvidence, Remove-PortalRcaEvidence, Remove-PortalRcaCase, Add-PortalRcaRequest, Import-PortalRcaRequest,
-    Get-PortalRcaSettings, Set-PortalRcaSettings, Test-PortalRcaAiAccess, New-PortalRcaMask, Protect-PortalRcaText, Unprotect-PortalRcaText, New-PortalRcaPrompt, ConvertFrom-PortalRcaAnswer,
+    New-PortalRcaMask, Protect-PortalRcaText, Unprotect-PortalRcaText, New-PortalRcaPrompt, ConvertFrom-PortalRcaAnswer,
     Start-PortalRcaAi, Complete-PortalRcaAi, Get-PortalRcaView
