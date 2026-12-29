@@ -248,7 +248,7 @@ vCenter or in the Veeam console.
 Limits:
 
 - It is not an isolated test: production is down from the final sync to the end of the rollback. To test without an
-  outage, use the *VM test clone* item or a Veeam SureBackup virtual lab.
+  outage, use the *Isolated test clone* item or a Veeam SureBackup virtual lab.
 - It does not cover a real disaster: the final sync needs the source site. If that site is lost, restore from the Veeam
   console.
 - Changes written in the recovery site during the drill are **not** copied back.
