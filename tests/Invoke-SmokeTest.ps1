@@ -923,7 +923,9 @@ Check 'Aria discovery audited' ([bool](Get-Content (Get-PortalPath -Name Audit) 
 
 Write-Host "`n1.5: Portal restart / stop, browser icon" -ForegroundColor Cyan
 Check 'Permission portal.manage: Admin only' ((Test-PortalPermission -User $admin -Permission 'portal.manage') -and -not (Test-PortalPermission -User $requester -Permission 'portal.manage'))
+$invocationId = $env:INVOCATION_ID; $env:INVOCATION_ID = $null      # set by systemd (GitHub's Linux runners are a systemd service)
 $si = Get-PortalServiceInfo
+$env:INVOCATION_ID = $invocationId
 Check 'Service info: version, PID, mode and start command' ($si.version -match '^\d+\.\d+\.\d+$' -and $si.pid -eq $PID -and $si.mode -eq 'console' -and $si.startCommand)
 $runReq = @(Get-PortalRequestList -Status 'Running', 'Dispatched')
 $fakeRun = $null

@@ -104,15 +104,24 @@ foreach ($t in Get-ChildItem (Join-Path $global:SspHandlerTestRoot 'automation/l
     Assert-Test -Name "Template LF only: $($t.Name)" -Condition (-not ([IO.File]::ReadAllText($t.FullName).Contains("`r")))
 }
 
+# The templates need root: like the portal wrapper, use sudo -n when the tests run as another user (GitHub runners).
+# Both scripts only read here (inventory; removal of a missing account with DRYRUN).
+$bashCmd = @()
 if ($IsLinux -and (Get-Command bash -ErrorAction SilentlyContinue)) {
+    if ((& id -u) -eq '0') { $bashCmd = @('bash') }
+    elseif (Get-Command sudo -ErrorAction SilentlyContinue) { $null = & sudo -n true 2>&1; if ($LASTEXITCODE -eq 0) { $bashCmd = @('sudo', '-n', 'bash') } }
+    if (-not $bashCmd.Count) { Write-Host '  [SKIP] Linux templates: root or passwordless sudo is needed' -ForegroundColor Yellow }
+}
+if ($bashCmd.Count) {
+    $bashExe = $bashCmd[0]; $bashArgs = @($bashCmd | Select-Object -Skip 1)
     $inv = New-MigLinuxScript -Template 'linux-inventory.sh' -Vars ([ordered]@{ DISK_FULL_PCT = '90'; DBPORTS = '5432 3306' })
     $f = Join-Path ([IO.Path]::GetTempPath()) "ssp-inv-$([guid]::NewGuid().ToString('N')).sh"; [IO.File]::WriteAllText($f, "set -eo pipefail`n" + $inv)
-    $out = (& bash $f 2>&1) -join "`n"; Remove-Item $f -Force
+    $out = (& $bashExe @bashArgs $f 2>&1) -join "`n"; Remove-Item $f -Force
     $map = ConvertFrom-MigLinuxOutput -Text $out
     Assert-Test -Name 'Template: linux-inventory.sh runs read-only to the end under set -eo pipefail' -Condition ((Get-MigLinuxValue $map 'done') -eq 'yes') -Detail (($out -split "`n" | Select-Object -Last 3) -join ' | ')
     $rm = New-MigLinuxScript -Template 'linux-user-remove.sh' -Vars ([ordered]@{ U = 'sspnosuchuser'; MARK = 'SSP migration break-glass'; FORCE = 'no'; DRYRUN = 'yes' })
     $f = Join-Path ([IO.Path]::GetTempPath()) "ssp-rm-$([guid]::NewGuid().ToString('N')).sh"; [IO.File]::WriteAllText($f, "set -eo pipefail`n" + $rm)
-    $map = ConvertFrom-MigLinuxOutput -Text ((& bash $f 2>&1) -join "`n"); Remove-Item $f -Force
+    $map = ConvertFrom-MigLinuxOutput -Text ((& $bashExe @bashArgs $f 2>&1) -join "`n"); Remove-Item $f -Force
     Assert-Test -Name 'Template: linux-user-remove.sh reports an absent account' -Condition ((Get-MigLinuxValue $map 'result') -eq 'absent' -and (Get-MigLinuxValue $map 'done') -eq 'yes')
 }
 #endregion
