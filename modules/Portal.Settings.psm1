@@ -22,6 +22,7 @@ $script:BrandDefaults = [ordered]@{
     primaryColor   = '#0a1f3c'
     accentColor    = '#2f6fb8'
     logoFile       = ''
+    faviconFile    = ''
     loginMessage   = 'Sign in with your corporate account.'
     footerText     = 'Confidential - Internal Use. Access is logged and audited.'
     supportContact = ''
@@ -35,8 +36,10 @@ function Get-PortalBranding {
     $out = [ordered]@{}
     foreach ($k in $script:BrandDefaults.Keys) { $out[$k] = Get-SV $b $k $script:BrandDefaults[$k] }
     $logo = Get-PortalLogoPath
-    $out['logoUrl'] = if ($logo) { '/brand/logo?v=' + (Get-Item -LiteralPath $logo).LastWriteTimeUtc.Ticks } else { '' }
-    $out.Remove('logoFile')
+    $out['logoUrl'] = if ($logo) { 'brand/logo?v=' + (Get-Item -LiteralPath $logo).LastWriteTimeUtc.Ticks } else { '' }
+    $fav = Get-PortalFaviconPath
+    $out['faviconUrl'] = if ($fav) { 'brand/favicon?v=' + (Get-Item -LiteralPath $fav).LastWriteTimeUtc.Ticks } else { '' }
+    $out.Remove('logoFile'); $out.Remove('faviconFile')
     return $out
 }
 
@@ -44,6 +47,15 @@ function Get-PortalLogoPath {
     $b = Get-SV (Get-PortalConfig) 'branding' @{}
     $f = [string](Get-SV $b 'logoFile' '')
     if (-not $f -or $f -notmatch '^logo\.(png|jpg|webp)$') { return $null }
+    $p = Join-Path (Get-PortalRoot) "data/brand/$f"
+    if (Test-Path -LiteralPath $p) { return $p } else { return $null }
+}
+
+function Get-PortalFaviconPath {
+    <# The browser tab icon: data/brand/favicon.(png|ico). #>
+    $b = Get-SV (Get-PortalConfig) 'branding' @{}
+    $f = [string](Get-SV $b 'faviconFile' '')
+    if (-not $f -or $f -notmatch '^favicon\.(png|ico)$') { return $null }
     $p = Join-Path (Get-PortalRoot) "data/brand/$f"
     if (Test-Path -LiteralPath $p) { return $p } else { return $null }
 }
@@ -134,7 +146,7 @@ function Set-PortalSettings {
         param($cfg)
         if ($Settings.Contains('branding')) {
             if (-not $cfg.Contains('branding')) { $cfg['branding'] = [ordered]@{} }
-            foreach ($k in $script:BrandDefaults.Keys) { if ($k -ne 'logoFile' -and $Settings.branding.Contains($k)) { $cfg.branding[$k] = ([string]$Settings.branding[$k]).Trim() } }
+            foreach ($k in $script:BrandDefaults.Keys) { if ($k -notin 'logoFile', 'faviconFile' -and $Settings.branding.Contains($k)) { $cfg.branding[$k] = ([string]$Settings.branding[$k]).Trim() } }
             $cfg.portal['name'] = $cfg.branding['productName']
             $cfg.portal['organization'] = $cfg.branding['organization']
         }
@@ -252,6 +264,30 @@ function Set-PortalBrandLogo {
     Write-PortalAudit -Actor $Actor -Action 'settings.logo' -Details @{ file = $file }
 }
 
+function Set-PortalBrandFavicon {
+    <# Stores the browser tab icon: PNG (square, 16-256 px recommended) or ICO, max 128 KB, from a data: URL. Empty = remove. #>
+    [CmdletBinding()]
+    param([string] $DataUrl, [Parameter(Mandatory)] [string] $Actor)
+    $dir = Join-Path (Get-PortalRoot) 'data/brand'
+    $null = New-Item -ItemType Directory -Path $dir -Force
+    $file = ''
+    $bytes = $null
+    if ($DataUrl) {
+        if ($DataUrl -notmatch '^data:image/(png|x-icon|vnd\.microsoft\.icon|ico);base64,([A-Za-z0-9+/=]+)$') { throw 'The browser icon must be a PNG or ICO image (SVG is not accepted).' }
+        $kind = $Matches[1]; $bytes = [Convert]::FromBase64String($Matches[2])
+        if ($bytes.Length -gt 128KB) { throw 'The browser icon must be 128 KB or smaller.' }
+        $isPng = $bytes.Length -gt 8 -and $bytes[0] -eq 0x89 -and $bytes[1] -eq 0x50 -and $bytes[2] -eq 0x4E -and $bytes[3] -eq 0x47
+        $isIco = $bytes.Length -gt 6 -and $bytes[0] -eq 0 -and $bytes[1] -eq 0 -and $bytes[2] -eq 1 -and $bytes[3] -eq 0
+        if ($kind -eq 'png' -and -not $isPng) { throw 'The file is not a valid PNG image.' }
+        if ($kind -ne 'png' -and -not $isIco) { throw 'The file is not a valid ICO image.' }
+        $file = if ($isPng) { 'favicon.png' } else { 'favicon.ico' }
+    }
+    Get-ChildItem -LiteralPath $dir -Filter 'favicon.*' -File | Remove-Item -Force
+    if ($file) { [System.IO.File]::WriteAllBytes((Join-Path $dir $file), $bytes) }
+    Update-PortalConfig -Mutate { param($cfg) if (-not $cfg.Contains('branding')) { $cfg['branding'] = [ordered]@{} }; $cfg.branding['faviconFile'] = $file }
+    Write-PortalAudit -Actor $Actor -Action 'settings.favicon' -Details @{ file = $file }
+}
+
 function Initialize-PortalTeamScopes {
     <#
     .SYNOPSIS Upgrade step (once): scopes pre-existing catalog items and local users to teams.
@@ -301,4 +337,4 @@ function Initialize-PortalTeamScopes {
     }
 }
 
-Export-ModuleMember -Function Set-PortalSecurityPolicy, Initialize-PortalTeamScopes, Get-PortalBranding, Get-PortalLogoPath, Get-PortalSettingsView, Set-PortalSettings, Set-PortalBrandLogo, Get-PortalTeamUsage
+Export-ModuleMember -Function Set-PortalSecurityPolicy, Initialize-PortalTeamScopes, Get-PortalBranding, Get-PortalLogoPath, Get-PortalFaviconPath, Get-PortalSettingsView, Set-PortalSettings, Set-PortalBrandLogo, Set-PortalBrandFavicon, Get-PortalTeamUsage

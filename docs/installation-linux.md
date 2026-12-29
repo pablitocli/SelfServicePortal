@@ -240,6 +240,21 @@ firewall-cmd --permanent --remove-service=ssh && firewall-cmd --reload   # disab
 ufw allow 443/tcp && ufw allow 22/tcp && ufw enable
 ```
 
+## 9.1 First connection: vCenter discovery
+
+Admin > vCenter connections > **Connect a vCenter** needs only the vCenter address, a service account and its password (site code and display name are optional: the code is proposed from the host name, the name defaults to the datacenter name).
+
+1. The credential is stored in the portal vault (`vcenter-<code>`, system scope), never in the configuration or a log.
+2. `automation/Invoke-VCenterDiscovery.ps1` runs out-of-process under the service account (timeout 3 min) and reads, read-only: vCenter version and build, datacenters, clusters (hosts, HA, DRS), ESXi hosts (version, vmkernel IPs, DNS, NTP), datastores and datastore clusters (free space), standard and distributed port groups (VLAN), VM folders, templates (guest OS), customization specifications and content libraries.
+3. The site is filled and enabled: all clusters allowed, APP / DB clusters by name (`APP`, `WEB`, `COMPUTE` / `DB`, `SQL`, `ORACLE`; otherwise the first non-management cluster for both), VM folder (an existing folder named like *portal* / *provision*, otherwise `Portal-Provisioned` is suggested - create it, the portal never creates folders), DNS domain and servers from the hosts, port group filter `.*`, datastore floor 15 %, and the template / customization specification catalog values by OS. An inventory refresh starts.
+4. The page shows what was discovered and filled. Everything stays editable under **Advanced settings**. When the discovery fails, nothing is kept (site and credential are removed) and you can retry.
+
+**Re-discover** (per site) reads vCenter again and only fills values that are empty, a `TBD-` placeholder or still at the value the previous discovery set; values changed by hand are kept and listed with the discovered value, which you can apply explicitly.
+
+**Aria Operations** (per site, optional): enter the FQDN, an account and its password, then *Connect and discover*. The portal reads the version, picks the authentication source (`local` for an account without domain, otherwise the source matching the UPN / domain), sets certificate validation to `Fail` when the certificate is trusted by the portal server (otherwise `Ignore`, with a warning), offers the report definitions for virtual machines, hosts and clusters, and enables Aria for the site.
+
+Account rights: read-only on the whole vCenter inventory is enough for the discovery; the catalog items need the roles described in [requirements.md](requirements.md).
+
 ## 10. Upgrade
 
 ```bash

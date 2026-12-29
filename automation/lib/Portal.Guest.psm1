@@ -20,6 +20,8 @@
     to be embedded in the script. Such calls MUST use -Sensitive (the script text is never logged) and pass the
     secret in -Secrets so it is redacted from error messages. PowerCLI stores the script in a guest temp file for the
     duration of the call and deletes it; handlers delete any file they write in the guest in a finally block.
+    A PowerShell script larger than 2000 characters (wrapped) does not fit on the guest command line: it is copied to
+    C:\Windows\Temp\ssp-<guid>.ps1 (Copy-VMGuestFile) and a short bootstrap reads it, deletes it, then runs it.
 
     Structured data: scripts print "__SSP_JSON=<compressed json>" or "__SSP_KV:key=value" lines; read them with
     Get-PortalGuestData.
@@ -125,6 +127,13 @@ function ConvertFrom-PortalGuestOutput {
     return [pscustomobject]@{ ExitCode = $code; Output = $out }
 }
 
+function Get-PortalGuestInlineMax {
+    <# Largest wrapped PowerShell script sent inline on the guest command line (characters). Override: SSP_GUEST_INLINE_MAX. #>
+    $v = 0
+    if ($env:SSP_GUEST_INLINE_MAX -and [int]::TryParse($env:SSP_GUEST_INLINE_MAX, [ref]$v) -and $v -gt 0) { return $v }
+    return 2000
+}
+
 function Invoke-PortalGuestScript {
     <#
     .SYNOPSIS Runs a script in the guest via Invoke-VMScript; throws on non-zero exit; returns the output (no sentinel).
@@ -151,11 +160,36 @@ function Invoke-PortalGuestScript {
 
     $wrapped = New-PortalGuestWrapper -ScriptText $ScriptText -Type $Type -TimeoutSeconds $TimeoutSeconds
     $scriptType = if ($Type -eq 'PowerShell') { 'Powershell' } else { 'Bash' }
+    # PowerCLI passes a PowerShell script on the guest command line: past the Windows limit Invoke-VMScript fails with
+    # "Could not locate Powershell script interpreter". A large script is copied to the guest as a file (VMware Tools
+    # file transfer, HTTPS to the ESXi host) and a short bootstrap reads it, deletes it and runs it.
+    $guestFile = ''
+    if ($Type -eq 'PowerShell' -and $wrapped.Length -gt (Get-PortalGuestInlineMax)) {
+        $guestFile = 'C:\Windows\Temp\ssp-' + [guid]::NewGuid().ToString('N') + '.ps1'
+        $local = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), 'ssp-' + [guid]::NewGuid().ToString('N') + '.ps1')
+        try {
+            [System.IO.File]::WriteAllText($local, $wrapped, [System.Text.UTF8Encoding]::new($true))   # BOM: Windows PowerShell 5.1
+            $null = Copy-VMGuestFile -Source $local -Destination $guestFile -LocalToGuest -VM $VM -Server $Server -GuestCredential $Credential -Force -ToolsWaitSecs 120 -ErrorAction Stop
+        }
+        catch {
+            $cm = $_.Exception.Message
+            $hint = if ($cm -match 'authenticat|logon|password|credential|InvalidGuestLogin') { 'the guest account was refused by this VM: check that it exists there, its password, and that it is a local administrator' } else { 'VMware Tools file transfer needs HTTPS 443 from the portal to the ESXi host of the VM' }
+            throw (Protect-PortalGuestText -Text "Guest operation '$Description' on ${vmName}: the script could not be copied to the guest: $cm ($hint)." -Secrets $secretList)
+        }
+        finally { Remove-Item -LiteralPath $local -Force -ErrorAction SilentlyContinue }
+        if ($hasLog) { Write-JobLog "Guest script copied to the guest ($([math]::Round($wrapped.Length / 1KB)) KB): it is read, deleted, then run." }
+        $runText = "`$__p = '$guestFile'; `$__s = [System.IO.File]::ReadAllText(`$__p); Remove-Item -LiteralPath `$__p -Force -ErrorAction SilentlyContinue; & ([scriptblock]::Create(`$__s))"
+    }
+    else { $runText = $wrapped }
     try {
-        $res = Invoke-VMScript -VM $VM -Server $Server -GuestCredential $Credential -ScriptText $wrapped -ScriptType $scriptType -ToolsWaitSecs 120 -ErrorAction Stop
+        $res = Invoke-VMScript -VM $VM -Server $Server -GuestCredential $Credential -ScriptText $runText -ScriptType $scriptType -ToolsWaitSecs 120 -ErrorAction Stop
     }
     catch {
-        throw (Protect-PortalGuestText -Text "Guest operation '$Description' on $vmName could not run: $($_.Exception.Message) (check the guest credential and that VMware Tools is running)." -Secrets $secretList)
+        $msg = $_.Exception.Message
+        if ($guestFile) {   # the bootstrap did not run: remove the copied script (it may hold a secret)
+            try { $null = Invoke-VMScript -VM $VM -Server $Server -GuestCredential $Credential -ScriptText "Remove-Item -LiteralPath '$guestFile' -Force -ErrorAction SilentlyContinue" -ScriptType Powershell -ToolsWaitSecs 60 -ErrorAction Stop } catch { }
+        }
+        throw (Protect-PortalGuestText -Text "Guest operation '$Description' on $vmName could not run: $msg (check the guest credential and that VMware Tools is running)." -Secrets $secretList)
     }
     $raw = if ($null -eq $res) { '' } elseif ($res.PSObject.Properties['ScriptOutput']) { [string]$res.ScriptOutput } else { [string]$res }
     $parsed = ConvertFrom-PortalGuestOutput -Text $raw
@@ -238,5 +272,5 @@ function Resolve-PortalGuestVM {
     return [pscustomobject]@{ VM = $vm; Guest = $g; Family = $family; OSFullName = $os }
 }
 
-Export-ModuleMember -Function ConvertTo-PortalGuestLiteral, ConvertTo-PortalBashLiteral, Protect-PortalGuestText, New-PortalGuestWrapper,
+Export-ModuleMember -Function Get-PortalGuestInlineMax, ConvertTo-PortalGuestLiteral, ConvertTo-PortalBashLiteral, Protect-PortalGuestText, New-PortalGuestWrapper,
     ConvertFrom-PortalGuestOutput, Invoke-PortalGuestScript, Get-PortalGuestData, Wait-PortalGuestReady, Resolve-PortalGuestVM

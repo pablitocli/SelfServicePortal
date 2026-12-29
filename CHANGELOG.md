@@ -6,6 +6,158 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.6.7] - 2026-12-29
+
+First public release since 1.2.0: it includes everything listed under 1.3.0 to 1.6.6 below, which were not published separately.
+
+### Fixed
+- **Windows: the portal closed right after starting under a service account that is not an administrator** ("Must be running with administrator privileges to listen on non-localhost addresses"). This is a check made by Pode, not a Windows requirement: the endpoints are now created with `-Force`, so a gMSA or domain user without administrator rights works as documented.
+- `Install-Portal.ps1` stops with a clear message when it runs in the MSIX (Microsoft Store / winget) edition of PowerShell, which is installed per user and cannot be started by Task Scheduler or by a service account.
+
+### Changed
+- Windows guide: install PowerShell from the MSI (7.6 LTS); PowerShell 7.7 and later ship only as MSIX. The Pode installation names the PowerShell Gallery explicitly, because PowerShell 7.7 looks in the Microsoft Artifact Registry first.
+- The Linux, OVA and demo scripts have their executable permission in the repository again.
+
+## [1.6.6] - 2026-11-16
+
+### Fixed
+- **Migration: the restore refused a good restore point ("the newest restore point ... is older than the final-sync shutdown") on portal servers that are not on UTC.** Timestamps stored by the portal (UTC, ISO 8601) come back from the JSON files as dates; they were turned into text without their zone and read again as local time, which moved them by the server's UTC offset (+6 h in US Central time). The shutdown time looked 6 hours later than it was, so every restore point taken after it was rejected. Every stored timestamp is now read with `ConvertTo-PortalUtc`: restore reference time, readiness age and order, validation start time, storage scan lock / cooldown / scan time, inventory lookup cache age. Veeam's `CreationTimeUtc` is never shifted either.
+
+### Added
+- The smoke and handler tests pass with the server in UTC, US Central and Japan time zones.
+
+## [1.6.5] - 2026-11-16
+
+### Fixed
+- **Migration: a wave could get stuck after a failed final sync.** Once the cut-over has started, the preparation steps (readiness included) are closed, but running the final sync again still required a readiness check younger than `readinessMaxAgeHours`: after a day the wave could go neither forward nor back to the readiness step. The readiness age and order rules now apply only to the first final sync; once the cut-over has started the final sync can always be run again to finish it (the VMs may already be off).
+
+## [1.6.4] - 2026-11-11
+
+### Fixed
+- **A migration step that failed for its VMs ended "Job completed successfully"** (for example the break-glass account step when no guest account could log in): a wave step whose verdict is FAIL now ends **Failed**, with the summary and the failed VMs as the error; a WARN verdict ends Succeeded with a warning line. Report items (health, hardening, ...) are not affected.
+- When a large guest script cannot be copied because the guest account is refused, the message now says so (account missing on that VM, password, not a local administrator) instead of pointing to HTTPS 443.
+
+## [1.6.3] - 2026-11-07
+
+### Fixed
+- **Migration: final sync / restore aborted when the link to Veeam dropped** ("Error starting gRPC call ... The HTTP/2 server didn't respond to a ping request within the configured KeepAlivePingDelay"): the Veeam PowerShell module (VBR 12) talks to the server over gRPC, and a long wait can lose the link while the job keeps running in Veeam. Following the job / restore sessions and reading the restore points now reconnect and go on (up to 5 reconnects, 30 s apart); an error of the operation itself still stops at once. When the link stays down, the final sync says the VMs stay off, the job keeps running, and that running the step again waits for it and finishes the check.
+
+## [1.6.2] - 2026-11-07
+
+### Fixed
+- **Guest scripts failed with "Could not locate Powershell script interpreter"** (migration local admin, pre-flight inventory and every step with a large Windows script; PowerCLI 13.3): PowerCLI passes a PowerShell script on the guest command line, and the migration scripts exceed the Windows limit. A PowerShell script larger than 2000 characters is now copied to the guest (`C:\Windows\Temp\ssp-<guid>.ps1`, VMware Tools file transfer over HTTPS 443 to the ESXi host) and a short bootstrap reads it, deletes it and runs it. When the run fails, the copied file is removed.
+
+### Changed
+- The installable archives extract to a folder **without the version** (for example `self-service-portal/`); the version stays in the archive file name and in the software (footer, Admin > Portal, CHANGELOG).
+
+### Added
+- `tools/Update-PortalFiles.ps1`: updates a portal started by hand, in place, from a release archive (keeps configuration, data, logs, the vault and edited catalog items; runs the post-install fixes); `-ImportFrom` moves the configuration and data of an older portal folder.
+- `tools/Test-PortalGuestOps.ps1`: diagnoses guest operations exactly as a job runs them (portal vCenter account and its Guest operations privileges, guest credential from the vault, small and large scripts through the portal wrapper).
+
+## [1.6.1] - 2026-11-07
+
+### Fixed
+- **Migration: Veeam backup job** failed at once with "The variable cannot be validated because the value ForwardForever is not a valid value for the Mode variable": the backup mode was kept in a variable that PowerShell treats as the step parameter `Mode` (Create / Existing).
+- **Migration: Veeam backup job** - the backup mode now uses the parameter names of the installed `Set-VBRJobAdvancedBackupOptions` (Veeam spells them `...Syntethic...`); before, forward incremental with synthetic fulls was reported as *NOT applied*. The retry on an immutable repository passed its options as a positional value instead of named parameters.
+
+### Added
+- Smoke test: no handler may overwrite one of its validated parameters through a variable with another case.
+
+## [1.6.0] - 2026-11-06
+
+### Added
+- **Run a request again.** On a finished request (Succeeded, Failed, Rejected, Cancelled) the requester or an Admin has:
+  - **Run again**: a new request with the same values (`POST /api/requests/:id/resubmit`), validated again against the current item and inventory, with approval and re-authentication as for any request;
+  - **Edit and run again**: the form opens with the values of the request (`#/item/<id>/from/<request>`); change what is needed and submit.
+  Both requests show the link (*Launched again from / as*), the audit records `request.resubmit`. A migration step offers *Open the step in the wave* instead (the wave keeps the order of the steps).
+- Forms opened with preset values (run again, migration steps) also select the preset value in lists loaded from the inventory.
+
+## [1.5.5] - 2026-11-06
+
+### Fixed
+- Windows / AlmaLinux VM: a VM folder that is the datacenter root (one segment, e.g. `DC1-Datacenter`) failed with *Get-Datacenter: Datacenter with name 'D' was not found*. The folder path is resolved by exact names, and a missing datacenter / folder gives a clear message.
+
+## [1.5.4] - 2026-11-06
+
+### Added
+- Windows installer: post-install fixes shipped with a release or an edition (`packaging/windows/post-install/*.ps1`, run in name order with `-PortalRoot`) repair files an upgrade keeps, such as edited catalog items.
+
+## [1.5.3] - 2026-11-06
+
+### Fixed
+- A role typed in lower case (`Set-PortalLocalUser.ps1 -Roles admin`) was kept as `admin`: the account had every permission on the server but Admin > Local users showed it unchecked and parts of the UI did not see it as Admin. Roles are now stored and used with their canonical names (existing accounts are corrected when they sign in or are listed).
+
+### Added
+- The footer shows the running version (`v1.5.3`), so an outdated portal is easy to spot.
+
+## [1.5.2] - 2026-11-06
+
+### Fixed
+- A request form was re-drawn every 15 seconds (typed values lost, lists back to *Loading...*) after visiting a page that refreshes itself (My requests, a running request, a migration wave): the refresh timer of that page was not stopped on navigation.
+- Dependent lists (datastore, VM folder...) show *Select ... first* instead of staying on *Loading...* until their parent is chosen.
+- The pages load the web files with a version stamp (`assets/app.js?v=...`, `Cache-Control: no-cache` on the pages): after an update the browser never keeps an old script (for example an Admin without the *Portal* tab).
+
+## [1.5.1] - 2026-11-06
+
+### Fixed
+- Windows installer: the service account is checked before anything is changed (clear message instead of *icacls failed* / *No mapping between account names and security IDs*); `.\user` is accepted for a local account.
+
+## [1.5.0] - 2026-11-06
+
+### Added
+- **Restart / stop the portal from the web** (Admin > Portal, new permission `portal.manage` = Admin, re-authentication): no need to stop the script on the server. Restart reloads configuration, modules, catalog and web files. systemd: the service restarts (exit code 75); Windows scheduled task (`Start-Portal.ps1 -Supervisor ScheduledTask`, set by the installer): the task is started again; console: the portal restarts in the same console. Refused while jobs run unless confirmed (on Windows they keep running; under systemd they end with the service). The page waits for the portal and opens the sign-in page. Audited (`portal.restart`, `portal.stop`).
+- **Secret URL path** (`portal.basePath`): the portal answers only on `https://<server>:<port>/<secret>/`; every other URL (including `/`) answers 404. New installations get a random 16-character path (Windows `-NoSecretPath`, Linux `--no-secret-path` to keep the root); `tools/Set-PortalEndpoint.ps1 -NewSecretPath | -BasePath`; Admin > Portal > *Portal address* generates, sets or removes it (applied at the next restart). Pages are served with `<base href>` and `Referrer-Policy: no-referrer`; the UI uses relative URLs only.
+- **Browser icon (favicon)** in Admin > Customization: PNG or ICO, max 128 KB, content checked (SVG refused), served at `brand/favicon`.
+
+### Fixed
+- Aria Operations report definitions with a single subject broke Admin > vCenter connections (*d.subject.join is not a function*).
+
+## [1.4.3] - 2026-11-06
+
+### Fixed
+- Veeam discovery: a vCenter added to Veeam by its IP address is matched to its portal site (the site FQDN is resolved), so the site is no longer reported as not managed; the table shows *added to Veeam by IP*.
+
+## [1.4.2] - 2026-11-06
+
+### Fixed
+- Veeam discovery failed with *The property 'Count' cannot be found* when the VBR server has no job, or a single job / managed server / scale-out extent (PowerShell returns a single object, not a list).
+
+## [1.4.1] - 2026-11-06
+
+### Fixed
+- Veeam connection: *Trust the VBR server certificate* (Admin > Migration > Advanced, `operations.migration.veeam.acceptTlsCertificate`) uses `Connect-VBRServer -ForceAcceptTlsCertificate` for the self-signed certificate Veeam installs. Connection errors now show the inner exception (for example *UntrustedRoot*) and what to check.
+
+## [1.4.0] - 2026-11-06
+
+### Added
+- **Connections by discovery.** vCenter, Aria Operations and Veeam Backup & Replication ask only for the address and an account; the portal discovers the rest and fills the settings.
+  - **vCenter** (Admin > vCenter connections > *Connect a vCenter*, `automation/Invoke-VCenterDiscovery.ps1`): version, datacenters, clusters, ESXi hosts, datastores and datastore clusters, port groups, VM folders, templates, customization specs, DNS / NTP of the hosts. Fills the site (code, name, clusters, workload clusters, VM folder, DNS domain and servers, template and spec values) and starts the inventory refresh. *Re-discover* never overwrites a value changed by hand: it reports it.
+  - **Aria Operations** (per site, `automation/Invoke-AriaDiscovery.ps1`): version, authentication source chosen from the account, certificate check (TLS policy), report definitions offered; enabled when the test passes.
+  - **Veeam** (Admin > Migration > *Connect Veeam Backup & Replication*, `automation/Invoke-VeeamDiscovery.ps1`, Windows portal): version, license, repositories with free space, proxies, managed vCenters / ESXi hosts, jobs. Fills the job repository and proxy and suggests the source / target sites. The account is stored in the vault.
+  - API: `POST /api/admin/sites/discover`, `POST /api/admin/sites/:code/discover`, `POST /api/admin/sites/:code/aria/discover`, `GET /api/admin/migration/veeam`, `POST /api/admin/migration/veeam/connect`, `POST /api/admin/migration/veeam/discover`.
+- **Dark mode**: light / dark switch in the top bar and on the sign-in page, remembered per browser, follows the operating system by default (`web/assets/theme.js`).
+- **Footer** with the branding footer text and the credit *Designed by @pablitocli · Community Version*.
+- **Windows installer** `packaging/windows/Install-Portal.ps1` (copy / upgrade, modules, session secret, folder permissions for the service account, endpoint, initial admin password, scheduled task, firewall) and `Uninstall-Portal.ps1`.
+- `tools/build_packages.py`: Windows (.zip) and Linux (.tar.gz) packages of a release, with an optional edition overlay (branding, logo, environment values).
+
+### Changed
+- The Linux installer copies an edition logo (`data/brand/logo.*`) when the instance has none.
+- Migration settings: list settings stay lists when they hold one value (one DNS server / one site broke Admin > Migration).
+
+## [1.3.0] - 2026-11-05
+
+### Added
+- **Migration waves** (new top-bar section *Migration*, `modules/Portal.Migration.psm1`): a wave is a VM list and a target site; its steps run in order and each one opens only when the previous ones passed. Steps: pre-flight inventory, Veeam backup job, break-glass local admin, network mode (optional), cut-over readiness, final sync, restore, re-IP (optional), post-migration validation, move to VM folder (optional), remove the break-glass account; recovery: fix port groups, roll back. Every step is a catalog item (`migration-*`, hidden from the marketplace) run as a normal request with *Validate only* (dry run) or *Run*; approvals and re-authentication on the cut-over steps. The wave keeps what each step found (VM identity by id, network, job, restore) for the next steps. See `docs/migration.md`.
+- **Break-glass account sweep** (`migration-local-admin-sweep`): scan a site or cluster for the account; remove only accounts the portal created, never on workgroup VMs or domain controllers.
+- Guest script templates (`automation/lib/migration`) run through VMware Tools only; library `automation/lib/Portal.MigrationOps.psm1` (vCenter, Veeam, guest scripts, IPv4/DNS, verdicts).
+- Admin > Migration (`connections.manage`): source / target sites, vault entry ids, Veeam server and job profile, Windows / Linux options. API: `/api/migration`, `/api/migration/waves[/:id[/steps/:step[/run|/skip]|/close]]`, `/api/admin/migration`.
+- Catalog: top-level `migration { step }` and input `hidden`. The request form renderer is shared by the marketplace and the wave pages.
+- Tests: wave gating in the smoke test; handler tests for the guest / vCenter steps (the read-only Linux templates also run in bash on Linux).
+
+### Changed
+- `GET /api/me` returns `features.migration`. `POST /api/requests` refuses wave steps (409): they run from the wave page.
+- Configuration: `operations.migration` (added by upgrades with neutral defaults).
+
 ## [1.2.0] - 2026-10-23
 
 ### Added
@@ -165,7 +317,8 @@ First public release.
 - Offline smoke test suite (`tests/Invoke-SmokeTest.ps1`).
 - Technical documentation in `docs/`.
 
-[Unreleased]: https://github.com/pablitocli/SelfServicePortal/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/pablitocli/SelfServicePortal/compare/v1.6.7...HEAD
+[1.6.7]: https://github.com/pablitocli/SelfServicePortal/compare/v1.2.0...v1.6.7
 [1.2.0]: https://github.com/pablitocli/SelfServicePortal/compare/v1.1.3...v1.2.0
 [1.1.3]: https://github.com/pablitocli/SelfServicePortal/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/pablitocli/SelfServicePortal/compare/v1.1.1...v1.1.2

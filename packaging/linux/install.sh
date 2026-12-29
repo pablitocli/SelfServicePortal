@@ -44,6 +44,7 @@ MODULES_DIR=""
 CLOUD_MODULES=1
 PORT=443
 PORT_SET=0
+SECRET_PATH=1
 CERT_HOSTNAME=""
 ADMIN_PASSWORD="${SSP_ADMIN_PASSWORD:-}"   # env var preferred: not visible in the process list
 SKIP_FIREWALL=0
@@ -66,6 +67,8 @@ Usage: sudo ./install.sh [options]
   --no-cloud-modules         Do not install AWS.Tools / Az modules (Cloud Ops items unavailable)
   --powercli-module <name>   VMware.PowerCLI (default) or VCF.PowerCLI
   --port <n>                 HTTPS port of the portal (default 443)
+  --no-secret-path           First install: keep the portal on the root path (default: a random secret path,
+                             https://<host>/<secret>/; every other URL answers 404)
   --hostname-cert <fqdn>     FQDN for the self-signed certificate (default: hostname -f)
   --admin-password <pw>      Initial password of the portal 'admin' account. Prefer the environment
                              variable SSP_ADMIN_PASSWORD (not visible in the process list / history)
@@ -131,6 +134,7 @@ parse_args() {
             --no-cloud-modules) CLOUD_MODULES=0; shift ;;
             --powercli-module)  POWERCLI_MODULE="${2:?--powercli-module needs a value}"; shift 2 ;;
             --port)             PORT="${2:?--port needs a value}"; PORT_SET=1; shift 2 ;;
+            --no-secret-path)   SECRET_PATH=0; shift ;;
             --hostname-cert)    CERT_HOSTNAME="${2:?--hostname-cert needs a value}"; shift 2 ;;
             --admin-password)   ADMIN_PASSWORD="${2:?--admin-password needs a value}"; shift 2
                                 warn "--admin-password is visible in the process list and shell history; prefer SSP_ADMIN_PASSWORD." ;;
@@ -515,7 +519,13 @@ step_tree() {
                 done < <(find "$entry" -maxdepth 1 -type f -name '*.default.*' -print0)
                 ;;
             data|logs)
-                copy_skeleton "$entry" "$INSTALL_ROOT/$name" ;;
+                copy_skeleton "$entry" "$INSTALL_ROOT/$name"
+                # An edition may ship its logo and browser icon (data/brand/logo.*, favicon.*): copied only when missing.
+                if [[ "$name" == data && -d "$entry/brand" ]]; then
+                    while IFS= read -r -d '' sub; do
+                        [[ -e "$INSTALL_ROOT/data/brand/$(basename "$sub")" ]] || run install -m 0640 "$sub" "$INSTALL_ROOT/data/brand/"
+                    done < <(find "$entry/brand" -maxdepth 1 -type f \( -name 'logo.*' -o -name 'favicon.*' \) -print0)
+                fi ;;
             catalog|automation)
                 run install -d "$INSTALL_ROOT/$name"
                 for sub in "$entry"/*; do
@@ -641,8 +651,10 @@ step_endpoint() {
         warn "$helper not found in this release - set portal.port / certificate files in config/portal.config.json manually."
         return 0
     fi
+    local secret=()
+    if (( ! UPGRADE && SECRET_PATH )); then secret=(-NewSecretPath -KeepExisting); fi
     as_ssp pwsh -NoProfile -NonInteractive -File "$helper" -Port "$PORT" \
-        -CertificateFile "$ETC_DIR/tls/portal.crt" -CertificateKeyFile "$ETC_DIR/tls/portal.key"
+        -CertificateFile "$ETC_DIR/tls/portal.crt" -CertificateKeyFile "$ETC_DIR/tls/portal.key" "${secret[@]}"
 }
 
 # ----------------------------------------------------------------------------------------------------
@@ -719,12 +731,17 @@ summary() {
     local fqdn url
     fqdn="${CERT_HOSTNAME:-$(hostname -f 2>/dev/null || hostname)}"
     url="https://$fqdn"; (( PORT != 443 )) && url+=":$PORT"
+    local bp=""
+    if [[ -f "$INSTALL_ROOT/config/portal.config.json" ]]; then
+        bp="$(sed -n 's/^ *"basePath": *"\([^"]*\)".*/\1/p' "$INSTALL_ROOT/config/portal.config.json" | head -n1)"
+    fi
+    url+="$bp"
     cat <<EOF
 
 =====================================================================================
  Self-Service Portal installation finished$( (( DRY_RUN )) && echo ' (DRY RUN - nothing changed)')
 =====================================================================================
- Portal URL     : $url/
+ Portal URL     : $url/$( [[ -n "$bp" ]] && echo '   (secret path: every other URL answers 404; change it in Admin > Portal)')
  Service        : systemctl status $SERVICE_NAME   |   journalctl -u $SERVICE_NAME -f
  Install log    : $LOG_FILE
  Next steps:

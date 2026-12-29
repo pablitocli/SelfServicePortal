@@ -1,0 +1,107 @@
+{
+  "$schema": "../schema/catalog-item.schema.json",
+  "id": "migration-network-mode",
+  "version": "1.0.0",
+  "enabled": true,
+  "name": "Migration: network mode (Windows)",
+  "category": "Migration",
+  "icon": "network",
+  "summary": "Freeze DHCP addresses as static now, or arm a one-time switch to DHCP at the first boot after the move.",
+  "description": "One line per VM: NAME=Keep | Freeze | DhcpAtNextBoot. Freeze converts every DHCP adapter to static with its current values (link-local skipped, any error puts the adapter back on DHCP). DhcpAtNextBoot arms a SYSTEM task that switches the static adapters to DHCP at the next boot, waits for the lease, registers and verifies the DNS record, and restores the static values if no lease arrives. Runs as the break-glass account verified in step 4.",
+  "owner": "Infrastructure Operations",
+  "tags": [
+    "Migration",
+    "Network",
+    "Windows"
+  ],
+  "estimatedDuration": "2-10 min",
+  "access": {
+    "roles": [
+      "Requester",
+      "Approver",
+      "Admin"
+    ],
+    "teams": [
+      "@datacenter"
+    ]
+  },
+  "approval": {
+    "required": true,
+    "approverRoles": [
+      "Approver",
+      "Admin"
+    ]
+  },
+  "migration": {
+    "step": "network-mode"
+  },
+  "execution": {
+    "handler": "Set-MigrationNetworkMode.ps1",
+    "requiresVCenter": true,
+    "siteInput": "Site",
+    "timeoutMinutes": 60,
+    "fixedParameters": {}
+  },
+  "inputs": [
+    {
+      "name": "WaveId",
+      "label": "Wave",
+      "type": "text",
+      "hidden": true,
+      "required": true,
+      "validation": {
+        "pattern": "^WAVE-\\d{8}-[A-F0-9]{4}$"
+      }
+    },
+    {
+      "name": "Site",
+      "label": "Target site",
+      "type": "select",
+      "hidden": true,
+      "required": true,
+      "source": {
+        "type": "sites"
+      }
+    },
+    {
+      "name": "DryRun",
+      "label": "Validate only (nothing is changed)",
+      "type": "boolean",
+      "hidden": true,
+      "default": false
+    },
+    {
+      "name": "Changes",
+      "label": "Mode per VM",
+      "type": "textarea",
+      "required": true,
+      "group": "Plan",
+      "placeholder": "APP01=Freeze\nAPP02=DhcpAtNextBoot\nDB01=Keep",
+      "validation": {
+        "maxLength": 20000
+      }
+    },
+    {
+      "name": "DhcpWaitMinutes",
+      "label": "DHCP lease wait at boot (minutes)",
+      "type": "number",
+      "default": 10,
+      "group": "DHCP at next boot",
+      "validation": {
+        "min": 1,
+        "max": 60
+      }
+    },
+    {
+      "name": "DnsVerifyMinutes",
+      "label": "DNS verification at boot (minutes)",
+      "type": "number",
+      "default": 10,
+      "group": "DHCP at next boot",
+      "validation": {
+        "min": 1,
+        "max": 30
+      }
+    }
+  ]
+}

@@ -24,6 +24,7 @@ $script:Permissions = @{
     'vault.manage'       = @('Admin', 'VaultAdmin')       # credential vault
     'connections.manage' = @('Admin')                     # vCenter / cloud connections, inventory
     'audit.read'         = @('Admin', 'SecurityAdmin')
+    'portal.manage'      = @('Admin')                     # restart / stop the portal (Admin > Portal)
 }
 
 function Get-PortalRoleList { [CmdletBinding()] param() return $script:AllRoles }
@@ -76,6 +77,9 @@ function Get-PortalUserContext {
             if ($groups | Where-Object { $roleGroups -contains $_ }) { $role }   # -contains is case-insensitive
         })
     }
+
+    # Canonical role names ('admin' typed on the command line = 'Admin'): the UI compares them exactly.
+    $assigned = @($assigned | ForEach-Object { $r = [string]$_; $c = $script:AllRoles | Where-Object { $_ -ieq $r } | Select-Object -First 1; if ($c) { $c } else { $r } } | Select-Object -Unique)
 
     # Administrative roles can be limited to management networks.
     $restricted = $false
@@ -286,7 +290,7 @@ function Get-PortalLocalUserList {
             username    = $u.username
             displayName = if ($u.Contains('displayName')) { $u.displayName } else { $u.username }
             email       = if ($u.Contains('email')) { $u.email } else { '' }
-            roles       = @($u.roles)
+            roles       = @(@($u.roles) | ForEach-Object { $r = [string]$_; $c = $script:AllRoles | Where-Object { $_ -ieq $r } | Select-Object -First 1; if ($c) { $c } else { $r } })
             teams       = @(if ($u.Contains('teams')) { $u.teams } else { @() })
             enabled     = [bool]$u.enabled
             mustChangePassword = [bool]($u.Contains('mustChangePassword') -and $u.mustChangePassword)
@@ -319,6 +323,7 @@ function Set-PortalLocalUserEntry {
     )
     if ($Username -notmatch '^[A-Za-z0-9._-]{3,32}$') { throw 'Username must be 3-32 characters: letters, digits, dot, underscore or hyphen.' }
     foreach ($r in @($Roles)) { if ($r -and $script:AllRoles -notcontains $r) { throw "Unknown role '$r'." } }
+    if ($Roles) { $Roles = @($Roles | Where-Object { $_ } | ForEach-Object { $r = $_; $script:AllRoles | Where-Object { $_ -ieq $r } | Select-Object -First 1 } | Select-Object -Unique) }   # stored with their canonical names
     $known = @(Get-PortalTeamList | ForEach-Object { $_.id })
     foreach ($t in @($Teams)) { if ($t -and $known -notcontains $t) { throw "Unknown team '$t' (Admin > Customization > Teams)." } }
     $file = Get-PortalLocalUserFile

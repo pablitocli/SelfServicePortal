@@ -68,7 +68,11 @@ function Get-PortalSiteView {
             vmFolder                 = Get-SiteVal $defaults 'vmFolder' ''
             dnsDomain                = Get-SiteVal $defaults 'dnsDomain' ''
             dnsServers               = @(Get-SiteVal $defaults 'dnsServers' @())
+            allowedClusters          = @(Get-SiteVal $defaults 'allowedClusters' @())
+            portgroupFilter          = [string](Get-SiteVal $defaults 'portgroupFilter' '.*')
+            minDatastoreFreePercent  = Get-SiteVal $defaults 'minDatastoreFreePercent' $null
             lastTest                 = Read-PortalJson -Path (Join-Path $invDir "$($s.code).conn.json")
+            discovery                = (Get-PortalSiteDiscoveryView -Site $s)
             aria                     = (Get-PortalSiteAriaView -Site $s)
         }
     }
@@ -193,6 +197,24 @@ function Set-PortalSiteSettings {
                 $a['enabled'] = [bool]$in.enabled
             }
         }
+        if ($Settings.Contains('allowedClusters')) {
+            # Explicit allow-list (Advanced settings / discovery); the workload clusters are always part of it.
+            $wcv = @(@(Get-SiteVal (Get-SiteVal $d 'workloadClusters' @{}) 'App' ''), @(Get-SiteVal (Get-SiteVal $d 'workloadClusters' @{}) 'DB' '')) | ForEach-Object { [string]$_ }
+            $ac = @(@($Settings.allowedClusters) + $wcv | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Select-Object -Unique)
+            foreach ($n in $ac) { if ($n.Length -gt 128 -or $n -match '[\x00-\x1f]') { throw 'Invalid cluster name in allowedClusters.' } }
+            $d['allowedClusters'] = $ac
+        }
+        if ($Settings.Contains('portgroupFilter')) {
+            $pf = ([string]$Settings.portgroupFilter).Trim()
+            if (-not $pf) { $pf = '.*' }
+            try { $null = [regex]::new($pf) } catch { throw 'Port group filter must be a valid regular expression.' }
+            $d['portgroupFilter'] = $pf
+        }
+        if ($Settings.Contains('minDatastoreFreePercent') -and "$($Settings.minDatastoreFreePercent)" -ne '') {
+            $mf = 0.0
+            if (-not [double]::TryParse([string]$Settings.minDatastoreFreePercent, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$mf) -or $mf -lt 0 -or $mf -gt 90) { throw 'Minimum datastore free space must be a number between 0 and 90 (%).' }
+            $d['minDatastoreFreePercent'] = $mf
+        }
         if ($Settings.Contains('vmFolder'))   { $d['vmFolder']   = [string]$Settings.vmFolder }
         if ($Settings.Contains('dnsDomain'))  { $d['dnsDomain']  = [string]$Settings.dnsDomain }
         if ($Settings.Contains('dnsServers')) { $d['dnsServers'] = @($Settings.dnsServers | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) }
@@ -311,6 +333,460 @@ function Test-PortalSiteConnection {
     Write-PortalAudit -Actor $Actor -Action 'site.test' -Target $site.code -Details @{ ok = [bool]$r.ok }
     return $r
 }
+
+#region Discovery (Connect a vCenter / Re-discover / Aria Operations discovery) ----------------------------------------
+
+$script:DiscoveryLabels = [ordered]@{
+    'name' = 'Display name'; 'defaults.vmFolder' = 'VM folder'; 'defaults.dnsDomain' = 'DNS domain'; 'defaults.dnsServers' = 'DNS servers'
+    'defaults.allowedClusters' = 'Allowed clusters'; 'defaults.workloadClusters.App' = 'APP cluster'; 'defaults.workloadClusters.DB' = 'DB cluster'
+    'defaults.portgroupFilter' = 'Port group filter'; 'defaults.minDatastoreFreePercent' = 'Minimum datastore free %'
+    'aria.authSource' = 'Aria auth source'; 'aria.invalidCertificateAction' = 'Aria certificate validation'; 'aria.reports' = 'Aria report definitions offered'
+}
+# Values a site gets when it is created (or that the upgrade adds): treated as "not set" by a discovery.
+$script:DiscoveryCreationDefaults = @{
+    'defaults.vmFolder' = 'Portal-Provisioned'; 'defaults.portgroupFilter' = '.*'; 'defaults.minDatastoreFreePercent' = '15'
+    'aria.authSource' = 'local'; 'aria.invalidCertificateAction' = 'Ignore'
+}
+# Filled only when not set; a different current value is a deliberate choice and is not reported.
+$script:DiscoverySoftFields = @('defaults.portgroupFilter', 'defaults.minDatastoreFreePercent')
+
+function Get-SitePathValue {
+    param($Site, [string] $Path)
+    $o = $Site
+    foreach ($seg in $Path.Split('.')) { if ($o -isnot [System.Collections.IDictionary] -or -not $o.Contains($seg)) { return $null }; $o = $o[$seg] }
+    return , $o
+}
+
+function Set-SitePathValue {
+    param($Site, [string] $Path, $Value)
+    $segs = $Path.Split('.'); $o = $Site
+    for ($i = 0; $i -lt $segs.Count - 1; $i++) {
+        if (-not $o.Contains($segs[$i]) -or $o[$segs[$i]] -isnot [System.Collections.IDictionary]) { $o[$segs[$i]] = [ordered]@{} }
+        $o = $o[$segs[$i]]
+    }
+    $o[$segs[-1]] = $Value
+}
+
+function ConvertTo-DiscoveryText {
+    <# Canonical text of a setting value (comparison and display): arrays joined, report definitions by name / id. #>
+    param($Value, [switch] $Display)
+    if ($null -eq $Value) { return '' }
+    if ($Value -is [string]) { return $Value.Trim() }
+    if ($Value -is [System.Collections.IDictionary]) { return [string]$(if ($Display) { Get-SiteVal $Value 'name' (Get-SiteVal $Value 'id' '') } else { Get-SiteVal $Value 'id' (Get-SiteVal $Value 'name' '') }) }
+    if ($Value -is [System.Collections.IEnumerable]) {
+        $parts = @($Value | ForEach-Object { ConvertTo-DiscoveryText -Value $_ -Display:$Display } | Where-Object { $_ })
+        if ($Display) { return ($parts -join ', ') }
+        return (($parts | Sort-Object) -join '|')
+    }
+    if ($Value -is [double] -or $Value -is [decimal] -or $Value -is [single]) { return ([double]$Value).ToString([Globalization.CultureInfo]::InvariantCulture) }
+    return ([string]$Value).Trim()
+}
+
+function Test-DiscoveryUnset {
+    param([string] $Path, [string] $Text, [string] $Code)
+    if (-not $Text -or $Text -like 'TBD-*') { return $true }
+    if ($Path -eq 'name' -and $Text -eq $Code) { return $true }
+    return ($script:DiscoveryCreationDefaults.ContainsKey($Path) -and $script:DiscoveryCreationDefaults[$Path] -eq $Text)
+}
+
+function Select-DiscoveryByName {
+    <# Best entry of a list for a catalog value: most label words found in the name / guest OS, then the highest version number. #>
+    param($Items, [string] $Hint)
+    $stop = 'template', 'specification', 'customization', 'server', 'path', 'media', 'base', 'the'
+    $words = @([regex]::Matches($Hint.ToLowerInvariant(), '[a-z]{3,}|\d{2,}') | ForEach-Object Value | Where-Object { $stop -notcontains $_ } | Select-Object -Unique)
+    $scored = foreach ($i in @($Items)) {
+        $text = ("$($i.name) $(Get-SiteVal $i 'guestOS' '') $(Get-SiteVal $i 'guestId' '')").ToLowerInvariant()
+        $score = @($words | Where-Object { $text.Contains($_) }).Count
+        $num = (@([regex]::Matches([string]$i.name, '\d{2,4}') | ForEach-Object { [int]$_.Value }) | Measure-Object -Maximum).Maximum
+        [pscustomobject]@{ Item = $i; Score = $score; Num = [int]$num; Name = [string]$i.name }
+    }
+    $best = @($scored) | Sort-Object @{ Expression = 'Score'; Descending = $true }, @{ Expression = 'Num'; Descending = $true }, Name | Select-Object -First 1
+    if ($best) { return $best.Item } return $null
+}
+
+function Get-PortalSiteDiscoveryProposal {
+    <#
+    .SYNOPSIS Maps a vCenter discovery (automation/Invoke-VCenterDiscovery.ps1) to site settings. Pure function (no I/O).
+    .OUTPUTS  @{ fields = ordered @{ '<path>' = value }; notes = @() }   Paths: name, defaults.*, catalogValues.<key>.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Discovery, $SiteValues = @(), [string] $VCenter = '')
+    $f = [ordered]@{}; $notes = [System.Collections.Generic.List[string]]::new()
+    $dcs = @(Get-SiteVal $Discovery 'datacenters' @())
+    $short = if ($VCenter -match '^\d+(\.\d+){3}$') { $VCenter } else { ($VCenter -split '\.')[0] }
+    $f['name'] = $(if ($dcs.Count -eq 1) { [string]$dcs[0] } elseif ($short) { $short } else { '' })
+
+    # Clusters: all allowed; APP / DB by name (APP|WEB|COMPUTE / DB|SQL|ORACLE), else the first non-management cluster.
+    $clusters = @(@(Get-SiteVal $Discovery 'clusters' @()) | ForEach-Object { [string](Get-SiteVal $_ 'name' '') } | Where-Object { $_ })
+    $mgmt = '(?i)MGMT|MANAGEMENT|EDGE|WITNESS'
+    $db  = @($clusters | Where-Object { $_ -match '(?i)DB|SQL|ORACLE|ORA([-_ ]|$)' }) | Select-Object -First 1
+    $app = @($clusters | Where-Object { $_ -match '(?i)APP|WEB|COMPUTE|WORKLOAD|WKLD' -and $_ -ne $db }) | Select-Object -First 1
+    if (-not $app) { $app = @(@($clusters | Where-Object { $_ -ne $db -and $_ -notmatch $mgmt }) + @($clusters | Where-Object { $_ -ne $db }) + @($clusters)) | Select-Object -First 1 }
+    if (-not $db -and $app) { $db = $app; if ($clusters.Count) { $notes.Add("No cluster name contains DB / SQL: database workloads use $app (change it in Advanced settings).") } }
+    if (-not $clusters.Count) { $notes.Add('No cluster found: build items need at least one cluster.') }
+    $f['defaults.allowedClusters'] = $clusters
+    $f['defaults.workloadClusters.App'] = [string]$app
+    $f['defaults.workloadClusters.DB'] = [string]$db
+
+    # VM folder: an existing folder named like the portal, otherwise the suggested name (the portal never creates folders).
+    $folders = @(@(Get-SiteVal $Discovery 'folders' @()) | ForEach-Object { [string](Get-SiteVal $_ 'name' '') } | Where-Object { $_ })
+    $folder = @(@($folders | Where-Object { $_ -match '(?i)portal' }) + @($folders | Where-Object { $_ -match '(?i)provision|self.?service' })) | Select-Object -First 1
+    if (-not $folder) { $folder = 'Portal-Provisioned'; $notes.Add("VM folder 'Portal-Provisioned' does not exist in vCenter: create it (the portal does not create folders) or pick an existing folder in Advanced settings.") }
+    $f['defaults.vmFolder'] = [string]$folder
+
+    # DNS from the hosts' network configuration (most common values first).
+    $hosts = @(Get-SiteVal $Discovery 'hosts' @())
+    $domain = @($hosts | ForEach-Object { [string](Get-SiteVal $_ 'dnsDomain' '') } | Where-Object { $_ } | Group-Object | Sort-Object Count -Descending | Select-Object -First 1 -ExpandProperty Name)
+    $domain = if ($domain.Count) { [string]$domain[0] } else { '' }
+    if (-not $domain) {
+        $fqdn = @($hosts | ForEach-Object { [string](Get-SiteVal $_ 'name' '') } | Where-Object { $_ -match '^[^.]+\.[^.]+\.[^.]+' -and $_ -notmatch '^\d+(\.\d+){3}$' }) + @($(if ($VCenter -match '^[^.]+\.[^.]+\.[^.]+' -and $VCenter -notmatch '^\d+(\.\d+){3}$') { $VCenter }))
+        $first = @($fqdn | Where-Object { $_ }) | Select-Object -First 1
+        if ($first) { $domain = $first.Substring($first.IndexOf('.') + 1) }
+    }
+    $f['defaults.dnsDomain'] = $domain.ToLowerInvariant()
+    $order = [System.Collections.Generic.List[string]]::new(); $count = @{}
+    foreach ($h in $hosts) { foreach ($a in @(Get-SiteVal $h 'dnsServers' @())) { $a = [string]$a; if (-not $a) { continue }; if (-not $count.ContainsKey($a)) { $count[$a] = 0; $order.Add($a) }; $count[$a]++ } }
+    $f['defaults.dnsServers'] = @($order | Sort-Object @{ Expression = { $count[$_] }; Descending = $true }, @{ Expression = { $order.IndexOf($_) } } | Select-Object -First 4)
+    if (-not @($f['defaults.dnsServers']).Count) { $notes.Add('The hosts have no DNS servers configured: set them in Advanced settings.') }
+    $f['defaults.portgroupFilter'] = '.*'
+    $f['defaults.minDatastoreFreePercent'] = 15
+
+    # Catalog values: templates by guest OS / name, customization specifications by OS type.
+    $templates = @(Get-SiteVal $Discovery 'templates' @())
+    $specs = @(Get-SiteVal $Discovery 'customizationSpecs' @())
+    $linuxRx = '(?i)linux|rhel|centos|alma|rocky|ubuntu|debian|sles|suse|oracle|photon'
+    foreach ($sv in @($SiteValues)) {
+        $key = [string](Get-SiteVal $sv 'key' ''); if (-not $key) { continue }
+        $hint = "$key $(Get-SiteVal $sv 'label' '')"
+        $os = if ($hint -match '(?i)win') { 'windows' } elseif ($hint -match $linuxRx) { 'linux' } else { '' }
+        if (-not $os) { continue }
+        if ($key -match '(?i)template') {
+            $cand = @($templates | Where-Object {
+                $isWin = ([string](Get-SiteVal $_ 'guestId' '') -match '(?i)^win') -or ("$($_.name) $(Get-SiteVal $_ 'guestOS' '')" -match '(?i)windows|\bwin')
+                if ($os -eq 'windows') { $isWin } else { -not $isWin -and ("$($_.name) $(Get-SiteVal $_ 'guestOS' '') $(Get-SiteVal $_ 'guestId' '')" -match $linuxRx) } })
+            $pick = Select-DiscoveryByName -Items $cand -Hint $hint
+            if ($pick) { $f["catalogValues.$key"] = [string]$pick.name } else { $notes.Add("No $os template found for catalog value '$key'.") }
+        }
+        elseif ($key -match '(?i)customizationspec|spec$') {
+            $cand = @($specs | Where-Object { [string](Get-SiteVal $_ 'osType' '') -ieq $os })
+            $pick = Select-DiscoveryByName -Items $cand -Hint $hint
+            if ($pick) { $f["catalogValues.$key"] = [string]$pick.name } else { $notes.Add("No $os customization specification found for catalog value '$key'.") }
+        }
+    }
+    return [ordered]@{ fields = $f; notes = @($notes) }
+}
+
+function Merge-PortalSiteDiscovery {
+    <#
+    .SYNOPSIS Applies discovered values to a site (config hashtable, modified in place) without overwriting manual edits.
+    .DESCRIPTION
+        Per field: filled (was empty, a TBD- placeholder or the creation default), updated (still equal to the value the
+        previous discovery set), unchanged, notFound (nothing discovered), kept (changed by hand: NOT overwritten, the
+        discovered value is reported) or overwritten (kept, but listed in -Overwrite). -Initial fills everything (new site).
+        The values set by discovery are remembered in sites[].discovery.applied.
+    .OUTPUTS  @(@{ field; label; current; discovered; action })
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [System.Collections.IDictionary] $Site, [Parameter(Mandatory)] [System.Collections.IDictionary] $Fields,
+          [switch] $Initial, [string[]] $Overwrite = @())
+    if (-not $Site.Contains('discovery') -or $Site.discovery -isnot [System.Collections.IDictionary]) { $Site['discovery'] = [ordered]@{} }
+    if (-not $Site.discovery.Contains('applied') -or $Site.discovery.applied -isnot [System.Collections.IDictionary]) { $Site.discovery['applied'] = [ordered]@{} }
+    $applied = $Site.discovery.applied
+    $changes = [System.Collections.Generic.List[object]]::new()
+    foreach ($path in @($Fields.Keys)) {
+        $new = $Fields[$path]; $cur = Get-SitePathValue -Site $Site -Path $path
+        $cn = ConvertTo-DiscoveryText $new; $cc = ConvertTo-DiscoveryText $cur
+        $prev = if ($applied.Contains($path)) { ConvertTo-DiscoveryText $applied[$path] } else { $null }
+        $unset = Test-DiscoveryUnset -Path $path -Text $cc -Code ([string]$Site.code)
+        $action = if (-not $cn) { 'notFound' }
+                  elseif ($cc -eq $cn) { 'unchanged' }
+                  elseif ($Initial -or $unset) { 'filled' }
+                  elseif ($script:DiscoverySoftFields -contains $path) { 'skip' }
+                  elseif ($null -ne $prev -and $cc -eq $prev) { 'updated' }
+                  elseif ($Overwrite -contains $path) { 'overwritten' }
+                  else { 'kept' }
+        if ($action -eq 'skip') { continue }
+        if ($action -in 'filled', 'updated', 'overwritten') { Set-SitePathValue -Site $Site -Path $path -Value $new }
+        if ($action -in 'filled', 'updated', 'overwritten', 'unchanged') { $applied[$path] = $new }
+        $label = if ($script:DiscoveryLabels.Contains($path)) { $script:DiscoveryLabels[$path] } elseif ($path -like 'catalogValues.*') { "Catalog value $($path.Substring(14))" } else { $path }
+        $changes.Add([ordered]@{ field = $path; label = $label; current = (ConvertTo-DiscoveryText $cur -Display); discovered = (ConvertTo-DiscoveryText $new -Display); action = $action })
+    }
+    return $changes.ToArray()
+}
+
+function Get-PortalDiscoverySummary {
+    <# Compact summary of a vCenter discovery for the Admin page and the API (no host details). #>
+    param($Discovery)
+    if (-not $Discovery) { return $null }
+    $d = $Discovery
+    if (-not (Get-SiteVal $d 'ok' $false)) { return [ordered]@{ ok = $false; discoveredAt = Get-SiteVal $d 'discoveredAt' $null; error = Get-SiteVal $d 'error' '' } }
+    $vc = Get-SiteVal $d 'vcenter' @{}
+    $hosts = @(Get-SiteVal $d 'hosts' @()); $pgs = @(Get-SiteVal $d 'portgroups' @())
+    [ordered]@{
+        ok                 = $true
+        discoveredAt       = Get-SiteVal $d 'discoveredAt' $null
+        durationMs         = Get-SiteVal $d 'durationMs' $null
+        vcenter            = [string](Get-SiteVal $vc 'name' '')
+        version            = ('{0} build {1}' -f (Get-SiteVal $vc 'version' ''), (Get-SiteVal $vc 'build' '')).Trim()
+        user               = [string](Get-SiteVal $vc 'user' '')
+        certificateTrusted = Get-SiteVal $d 'certificateTrusted' $null
+        datacenters        = @(Get-SiteVal $d 'datacenters' @())
+        clusters           = @(@(Get-SiteVal $d 'clusters' @()) | ForEach-Object { [ordered]@{ name = $_.name; hosts = Get-SiteVal $_ 'hosts' 0; ha = [bool](Get-SiteVal $_ 'ha' $false); drs = [bool](Get-SiteVal $_ 'drs' $false) } })
+        hostVersions       = @($hosts | ForEach-Object { [string](Get-SiteVal $_ 'version' '') } | Where-Object { $_ } | Sort-Object -Unique)
+        ntpServers         = @($hosts | ForEach-Object { @(Get-SiteVal $_ 'ntpServers' @()) } | Where-Object { $_ } | Sort-Object -Unique)
+        counts             = [ordered]@{
+            hosts = $hosts.Count; datastores = @(Get-SiteVal $d 'datastores' @()).Count; datastoreClusters = @(Get-SiteVal $d 'datastoreClusters' @()).Count
+            distributedPortgroups = @($pgs | Where-Object { $_.kind -eq 'Distributed' }).Count; standardPortgroups = @($pgs | Where-Object { $_.kind -eq 'Standard' }).Count
+            vmFolders = @(Get-SiteVal $d 'folders' @()).Count; templates = @(Get-SiteVal $d 'templates' @()).Count
+            customizationSpecs = @(Get-SiteVal $d 'customizationSpecs' @()).Count; contentLibraries = @(Get-SiteVal $d 'contentLibraries' @()).Count
+        }
+        templates          = @(@(Get-SiteVal $d 'templates' @()) | ForEach-Object { [ordered]@{ name = $_.name; guestOS = Get-SiteVal $_ 'guestOS' '' } })
+        warnings           = @(Get-SiteVal $d 'warnings' @())
+    }
+}
+
+function Get-PortalSiteDiscoveryView {
+    <# Discovery state of a site for the Admin page: last vCenter / Aria discovery and the fields still at their discovered value. #>
+    param([Parameter(Mandatory)] $Site)
+    $inv = Get-PortalPath -Name Inventory
+    $disc = Get-SiteVal $Site 'discovery' @{}
+    $applied = Get-SiteVal $disc 'applied' @{}
+    $last = $null
+    try { $last = Get-PortalDiscoverySummary -Discovery (Read-PortalJson -Path (Join-Path $inv "$($Site.code).discovery.json")) } catch { $last = $null }
+    [ordered]@{
+        vcenterAt = Get-SiteVal $disc 'vcenterAt' $null
+        ariaAt    = Get-SiteVal $disc 'ariaAt' $null
+        fields    = @($applied.Keys | Where-Object { (ConvertTo-DiscoveryText (Get-SitePathValue -Site $Site -Path $_)) -eq (ConvertTo-DiscoveryText $applied[$_]) })
+        last      = $last
+    }
+}
+
+function Invoke-PortalSiteScript {
+    <# Runs an automation script for a site out-of-process (service identity) and returns the JSON it wrote. #>
+    param([Parameter(Mandatory)] [string] $Script, [Parameter(Mandatory)] [string] $Code, [Parameter(Mandatory)] [string] $OutFile,
+          [Parameter(Mandatory)] [string] $LogName, [int] $TimeoutSeconds = 180, [string] $TimeoutHint = '')
+    $cfg  = Get-PortalConfig
+    $pwsh = if ($cfg.jobs.pwshPath) { $cfg.jobs.pwshPath } else { 'pwsh' }
+    $logBase = Join-Path (Get-PortalPath -Name JobLogs) "$LogName-$Code"
+    Remove-Item -LiteralPath $OutFile -ErrorAction SilentlyContinue
+    $env:SSP_PORTAL_ROOT = Get-PortalRoot
+    $sp = @{ FilePath = $pwsh; PassThru = $true; RedirectStandardOutput = "$logBase.stdout.log"; RedirectStandardError = "$logBase.stderr.log"
+             ArgumentList = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "`"$Script`"", '-Site', $Code) }
+    if ($IsWindows) { $sp['WindowStyle'] = 'Hidden' }
+    $proc = Start-Process @sp
+    if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        Write-PortalJson -Path $OutFile -Value ([ordered]@{ ok = $false; discoveredAt = (Get-PortalTimestamp); error = "Discovery timed out after $TimeoutSeconds s$TimeoutHint." })
+    }
+    $r = Read-PortalJson -Path $OutFile
+    if (-not $r) {
+        $err = if (Test-Path "$logBase.stderr.log") { (Get-Content "$logBase.stderr.log" -Raw) } else { 'No result produced.' }
+        $r = [ordered]@{ ok = $false; discoveredAt = (Get-PortalTimestamp); error = "$err".Trim() }
+    }
+    return $r
+}
+
+function Invoke-PortalSiteDiscovery {
+    <#
+    .SYNOPSIS Discovers the vCenter of a site (automation/Invoke-VCenterDiscovery.ps1, out-of-process) and fills its settings.
+    .PARAMETER Initial    New site: every discovered value is applied (Connect a vCenter).
+    .PARAMETER Overwrite  Fields (paths such as defaults.vmFolder) whose manual value may be replaced by the discovered one.
+    .PARAMETER Name       Display name chosen by the user (kept; not treated as a discovered value).
+    .PARAMETER Enable     Enable the site when the discovery succeeds.
+    .OUTPUTS  @{ ok; code; name; vcenter; summary; changes[]; notes[]; warnings[]; error }
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Code, [Parameter(Mandatory)] [string] $Actor, [switch] $Initial, [string[]] $Overwrite = @(),
+          [string] $Name, [switch] $Enable, [string] $ScriptPath, [int] $TimeoutSeconds = 180)
+    $site = Get-PortalSite -Code $Code.ToUpperInvariant()
+    if (-not $site) { throw "Site $Code not found." }
+    $script = if ($ScriptPath) { $ScriptPath } else { Join-Path (Get-PortalPath -Name Automation) 'Invoke-VCenterDiscovery.ps1' }
+    $out = Join-Path (Get-PortalPath -Name Inventory) "$($site.code).discovery.json"
+    $d = Invoke-PortalSiteScript -Script $script -Code $site.code -OutFile $out -LogName 'discovery' -TimeoutSeconds $TimeoutSeconds -TimeoutHint " (check DNS, firewall 443 to $($site.vcenter))"
+    if (-not (Get-SiteVal $d 'ok' $false)) {
+        Write-PortalAudit -Actor $Actor -Action 'site.discover' -Target $site.code -Details @{ ok = $false; initial = [bool]$Initial }
+        return [ordered]@{ ok = $false; code = $site.code; vcenter = $site.vcenter; discoveredAt = (Get-SiteVal $d 'discoveredAt' (Get-PortalTimestamp)); error = [string](Get-SiteVal $d 'error' 'Discovery failed.') }
+    }
+    $cat = (Get-PortalConfig)['catalog']
+    $defs = @(if ($cat -and $cat.Contains('siteValues')) { $cat.siteValues })
+    $p = Get-PortalSiteDiscoveryProposal -Discovery $d -SiteValues $defs -VCenter ([string]$site.vcenter)
+    $fields = $p.fields
+    if ($Name) { $fields.Remove('name') }
+    $valid = @($fields.Keys)
+    $res = @{ changes = @() }
+    Update-PortalConfig -Mutate {
+        param($cfg)
+        $s = @($cfg.sites) | Where-Object { $_.code -eq $site.code } | Select-Object -First 1
+        $res.changes = @(Merge-PortalSiteDiscovery -Site $s -Fields $fields -Initial:$Initial -Overwrite @($Overwrite | Where-Object { $valid -contains $_ }))
+        if ($Name) { $s['name'] = $Name.Trim() }
+        $s.discovery['vcenterAt'] = $d.discoveredAt
+        if ($Enable) { $s['enabled'] = $true }
+    }
+    # The connection result written by the discovery: add the workload cluster checks (same as Test connection).
+    $connPath = Join-Path (Get-PortalPath -Name Inventory) "$($site.code).conn.json"
+    $conn = Read-PortalJson -Path $connPath
+    $site = Get-PortalSite -Code $site.code
+    if ($conn) {
+        $names = @($conn['clusters'])
+        $wc = [ordered]@{}; foreach ($k in $site.defaults.workloadClusters.Keys) { $c = $site.defaults.workloadClusters[$k]; $wc[$k] = [ordered]@{ cluster = $c; found = [bool]($c -and $names -contains $c) } }
+        $conn['workloadClusters'] = $wc
+        Write-PortalJson -Path $connPath -Value $conn
+    }
+    $changes = @($res.changes)
+    Write-PortalAudit -Actor $Actor -Action 'site.discover' -Target $site.code -Details @{
+        ok = $true; initial = [bool]$Initial; filled = @($changes | Where-Object { $_.action -in 'filled', 'updated', 'overwritten' } | ForEach-Object { $_.field })
+        kept = @($changes | Where-Object { $_.action -eq 'kept' } | ForEach-Object { $_.field }) }
+    return [ordered]@{
+        ok = $true; code = $site.code; name = $site.name; vcenter = $site.vcenter; enabled = [bool]$site.enabled
+        summary = (Get-PortalDiscoverySummary -Discovery $d); changes = $changes; notes = @($p.notes); warnings = @(Get-SiteVal $d 'warnings' @()); error = $null
+    }
+}
+
+function New-PortalSiteCode {
+    <# Site code proposed from a vCenter address: vcenter-dal-01.corp -> DAL01, vc01 -> VC01, 10.1.2.3 -> VC3. #>
+    param([Parameter(Mandatory)] [string] $Address, [string[]] $Existing = @())
+    if ($Address -match '^\d+(\.\d+){3}$') { $base = 'VC' + $Address.Split('.')[-1] }
+    else {
+        $label = $Address.Split('.')[0]
+        $rest = ($label -replace '(?i)^(vcenter|vcsa|vcs|vc)', '') -replace '[^A-Za-z0-9]', ''
+        $base = if ($rest -match '[A-Za-z]' -and $rest.Length -ge 2) { $rest } elseif ($rest -match '^\d+$') { "VC$rest" } else { $label -replace '[^A-Za-z0-9]', '' }
+    }
+    $base = $base.ToUpperInvariant(); if ($base.Length -gt 8) { $base = $base.Substring(0, 8) }
+    if ($base.Length -lt 2) { $base = "VC$base" }
+    $code = $base; $n = 2
+    while ($Existing -contains $code -and $n -lt 100) { $code = $base.Substring(0, [math]::Min($base.Length, 8 - "$n".Length)) + $n; $n++ }
+    return $code
+}
+
+function Test-PortalSitePlaceholder {
+    <# A site that was never connected (disabled, no stored credential, never discovered): "Connect a vCenter" may take it over. #>
+    param([Parameter(Mandatory)] $Site)
+    if ([bool](Get-SiteVal $Site 'enabled' $false) -or (Get-SiteVal $Site 'discovery' $null)) { return $false }
+    $c = Get-SiteVal $Site 'credential' @{}
+    $t = [string](Get-SiteVal $c 'type' '')
+    if ($t -and $t -ne 'Vault') { return $false }
+    if ($t -eq 'Vault' -and (Get-PortalVaultEntry -Id ([string](Get-SiteVal $c 'id' '')))) { return $false }
+    $conn = Read-PortalJson -Path (Join-Path (Get-PortalPath -Name Inventory) "$($Site.code).conn.json")
+    return -not ($conn -and $conn['ok'])
+}
+
+function Connect-PortalVCenter {
+    <#
+    .SYNOPSIS "Connect a vCenter": address + account only. Creates the site, stores the credential in the vault, discovers and fills it.
+    .DESCRIPTION
+        The site code is the one given, or one derived from the host name (New-PortalSiteCode); the display name is the one
+        given, or the datacenter name. A site that exists but was never connected (Test-PortalSitePlaceholder, e.g. the
+        example sites of a fresh installation) is taken over. When the discovery fails, the site and the stored credential
+        are removed again (a taken-over site is restored), so the user can simply retry.
+    .OUTPUTS  Invoke-PortalSiteDiscovery result + created / adopted / rolledBack.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Address, [Parameter(Mandatory)] [string] $Username, [Parameter(Mandatory)] [string] $Password,
+          [string] $Code, [string] $Name, [Parameter(Mandatory)] [string] $Actor, [string] $ScriptPath, [int] $TimeoutSeconds = 180)
+    $addr = $Address.Trim() -replace '^https?://', '' -replace '[:/].*$', ''
+    if ($addr -notmatch '^[A-Za-z0-9.-]{1,253}$') { throw 'vCenter must be a host name or IP address.' }
+    if ($Username -notmatch '^[^\s]{1,128}$') { throw 'Invalid username.' }
+    if ($Name -and ($Name.Length -gt 128 -or $Name -match '[\x00-\x1f<>]')) { throw 'Invalid display name.' }
+    $sites = @(Get-PortalSite)
+    $other = $sites | Where-Object { [string]$_.vcenter -ieq $addr -and -not (Test-PortalSitePlaceholder -Site $_) } | Select-Object -First 1
+    if ($other) { throw "vCenter $addr is already connected as site $($other.code). Use Re-discover on its card." }
+    if ($Code) { $Code = $Code.Trim().ToUpperInvariant() }
+    else { $Code = New-PortalSiteCode -Address $addr -Existing @($sites | Where-Object { -not (Test-PortalSitePlaceholder -Site $_) } | ForEach-Object { [string]$_.code }) }
+    if ($Code -notmatch '^[A-Z0-9]{2,8}$') { throw 'Site code must be 2-8 letters/digits.' }
+    $prev = $sites | Where-Object { $_.code -eq $Code } | Select-Object -First 1
+    $adopt = [bool]$prev
+    if ($prev -and -not (Test-PortalSitePlaceholder -Site $prev)) { throw "Site $Code already exists. Use Re-discover on its card, or choose another site code." }
+    $snapshot = if ($prev) { ($prev | ConvertTo-Json -Depth 32 | ConvertFrom-Json -AsHashtable -Depth 32) } else { $null }
+
+    $index = [array]::IndexOf(@($sites | ForEach-Object { [string]$_.code }), $Code)
+    $rollback = {
+        # Remove the site first (the vault entry is still referenced by it), then the credential, then restore a taken-over site.
+        Update-PortalConfig -Mutate { param($cfg) $cfg.sites = @(@($cfg.sites) | Where-Object { $_.code -ne $Code }) }
+        $vid = "vcenter-$($Code.ToLower())"
+        if ((Get-PortalVaultEntry -Id $vid) -and -not @(Get-PortalVaultReference -Id $vid).Count) { Remove-PortalVaultEntry -Id $vid -Actor $Actor }
+        if ($snapshot) {
+            Update-PortalConfig -Mutate {
+                param($cfg)
+                $list = [System.Collections.Generic.List[object]]::new(); foreach ($x in @($cfg.sites)) { $list.Add($x) }
+                $list.Insert([math]::Max(0, [math]::Min($index, $list.Count)), $snapshot)
+                $cfg.sites = $list.ToArray()
+            }
+        }
+    }
+    try {
+        if ($adopt) { Set-PortalSiteSettings -Code $Code -Settings @{ vcenter = $addr } -Actor $Actor }
+        else { Set-PortalSiteSettings -Code $Code -Settings @{ vcenter = $addr } -New -Actor $Actor }
+        Set-PortalSiteCredential -Code $Code -Username $Username -Password $Password -Actor $Actor
+    }
+    catch { & $rollback; throw }
+    try { $r = Invoke-PortalSiteDiscovery -Code $Code -Actor $Actor -Initial -Name $Name -Enable -ScriptPath $ScriptPath -TimeoutSeconds $TimeoutSeconds }
+    catch { $r = [ordered]@{ ok = $false; code = $Code; vcenter = $addr; error = $_.Exception.Message } }
+    $r['created'] = -not $adopt; $r['adopted'] = $adopt; $r['rolledBack'] = $false
+    if (-not $r.ok) {
+        & $rollback
+        $r['rolledBack'] = $true
+        Remove-Item -LiteralPath (Join-Path (Get-PortalPath -Name Inventory) "$Code.conn.json") -ErrorAction SilentlyContinue
+    }
+    Write-PortalAudit -Actor $Actor -Action 'site.connect' -Target $Code -Details @{ vcenter = $addr; username = $Username; ok = [bool]$r.ok; adopted = $adopt }
+    return $r
+}
+
+function Invoke-PortalSiteAriaDiscovery {
+    <#
+    .SYNOPSIS Aria Operations of a site from endpoint + account only: stores them, discovers (automation/Invoke-AriaDiscovery.ps1)
+              and sets the auth source, certificate validation and offered report definitions; enables Aria when it succeeds.
+    .PARAMETER Overwrite  Fields (aria.authSource, aria.invalidCertificateAction, aria.reports) whose manual value may be replaced.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Code, [Parameter(Mandatory)] [string] $Actor, [string] $Endpoint, [string] $Username, [string] $Password,
+          [string[]] $Overwrite = @(), [string] $ScriptPath, [int] $TimeoutSeconds = 120)
+    $site = Get-PortalSite -Code $Code.ToUpperInvariant()
+    if (-not $site) { throw "Site $Code not found." }
+    if ($Endpoint) { Set-PortalSiteSettings -Code $site.code -Settings @{ aria = @{ endpoint = $Endpoint } } -Actor $Actor }
+    if ($Username -or $Password) {
+        if (-not ($Username -and $Password)) { throw 'Enter both the Aria Operations account and its password.' }
+        Set-PortalSiteAriaCredential -Code $site.code -Username $Username -Password $Password -Actor $Actor
+    }
+    $site = Get-PortalSite -Code $site.code
+    $a = Get-SiteVal $site 'aria' @{}
+    if (-not [string](Get-SiteVal $a 'endpoint' '')) { throw 'Enter the Aria Operations endpoint.' }
+    if (-not (Get-PortalVaultEntry -Id ([string](Get-SiteVal (Get-SiteVal $a 'credential' @{}) 'id' '')))) { throw 'Enter the Aria Operations account and password.' }
+    $script = if ($ScriptPath) { $ScriptPath } else { Join-Path (Get-PortalPath -Name Automation) 'Invoke-AriaDiscovery.ps1' }
+    $out = Join-Path (Get-PortalPath -Name Inventory) "$($site.code).aria.discovery.json"
+    $d = Invoke-PortalSiteScript -Script $script -Code $site.code -OutFile $out -LogName 'ariadiscovery' -TimeoutSeconds $TimeoutSeconds -TimeoutHint ' (check DNS and firewall 443 to the endpoint)'
+    if (-not (Get-SiteVal $d 'ok' $false)) {
+        Write-PortalAudit -Actor $Actor -Action 'site.aria.discover' -Target $site.code -Details @{ ok = $false }
+        return [ordered]@{ ok = $false; code = $site.code; endpoint = $a.endpoint; discoveredAt = (Get-SiteVal $d 'discoveredAt' (Get-PortalTimestamp)); error = [string](Get-SiteVal $d 'error' 'Discovery failed.') }
+    }
+    $reports = @(@(Get-SiteVal $d 'proposedReports' @()) | Where-Object { [string](Get-SiteVal $_ 'id' '') -match '^[A-Za-z0-9-]{1,64}$' -and [string](Get-SiteVal $_ 'name' '') } | ForEach-Object {
+        [ordered]@{ id = [string]$_.id; name = ([string]$_.name).Substring(0, [math]::Min(200, ([string]$_.name).Length)); subject = @(@(Get-SiteVal $_ 'subject' @()) | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^[A-Za-z0-9_]{1,64}$' }) } })
+    $fields = [ordered]@{ 'aria.authSource' = [string](Get-SiteVal $d 'authSource' 'local'); 'aria.invalidCertificateAction' = [string](Get-SiteVal $d 'invalidCertificateAction' 'Ignore'); 'aria.reports' = $reports }
+    $valid = @($fields.Keys)
+    $res = @{ changes = @() }
+    Update-PortalConfig -Mutate {
+        param($cfg)
+        $s = @($cfg.sites) | Where-Object { $_.code -eq $site.code } | Select-Object -First 1
+        $res.changes = @(Merge-PortalSiteDiscovery -Site $s -Fields $fields -Overwrite @($Overwrite | Where-Object { $valid -contains $_ }))
+        $s.aria['enabled'] = $true
+        $s.discovery['ariaAt'] = $d.discoveredAt
+    }
+    $changes = @($res.changes)
+    $warn = [System.Collections.Generic.List[string]]::new(); foreach ($w in @(Get-SiteVal $d 'warnings' @())) { $warn.Add([string]$w) }
+    $cert = $changes | Where-Object { $_.field -eq 'aria.invalidCertificateAction' -and $_.action -eq 'kept' }
+    if ($cert -and -not (Get-SiteVal $d 'certificateTrusted' $true)) { $warn.Add('Certificate validation is set to Fail but the certificate is not trusted: Aria calls will fail until the CA is trusted or the setting is changed to Ignore.') }
+    Write-PortalAudit -Actor $Actor -Action 'site.aria.discover' -Target $site.code -Details @{
+        ok = $true; authSource = $fields['aria.authSource']; certificateTrusted = Get-SiteVal $d 'certificateTrusted' $null
+        filled = @($changes | Where-Object { $_.action -in 'filled', 'updated', 'overwritten' } | ForEach-Object { $_.field }); kept = @($changes | Where-Object { $_.action -eq 'kept' } | ForEach-Object { $_.field }) }
+    return [ordered]@{
+        ok = $true; code = $site.code; endpoint = Get-SiteVal $d 'endpoint' ''; version = Get-SiteVal $d 'version' ''; user = Get-SiteVal $d 'user' ''
+        certificateTrusted = Get-SiteVal $d 'certificateTrusted' $null; authSources = @(Get-SiteVal $d 'authSources' @()); authSource = $fields['aria.authSource']
+        authSourceReason = Get-SiteVal $d 'authSourceReason' ''; virtualMachines = Get-SiteVal $d 'virtualMachines' $null
+        reportDefinitions = @(Get-SiteVal $d 'reportDefinitions' @()).Count; proposedReports = $reports; enabled = $true
+        changes = $changes; warnings = @($warn); discoveredAt = Get-SiteVal $d 'discoveredAt' $null; error = $null
+    }
+}
+
+#endregion
 
 function Test-VaultMissing {
     <# True when a site points to a SecretManagement vault that is not registered on this server. #>
@@ -484,4 +960,5 @@ function Initialize-PortalConfiguration {
 }
 
 Export-ModuleMember -Function Initialize-PortalConfiguration, Get-PortalSiteView, Set-PortalSiteSettings, Set-PortalSiteCredential, Test-PortalSiteConnection, Update-PortalConfig,
-    Set-PortalSiteAriaCredential, Test-PortalSiteAria
+    Set-PortalSiteAriaCredential, Test-PortalSiteAria, Get-PortalSiteDiscoveryProposal, Merge-PortalSiteDiscovery, Get-PortalDiscoverySummary,
+    Invoke-PortalSiteDiscovery, Connect-PortalVCenter, Invoke-PortalSiteAriaDiscovery, New-PortalSiteCode

@@ -287,6 +287,7 @@ Modules are loaded by `Start-Portal.ps1` into the web server; job runners load o
 | `modules/Portal.Auth.psm1` | web, tools | Sign-in orchestration, client IP (trusted proxies), lockout, TOTP (RFC 6238) enrolment and verification, recovery codes, session records, session gate, tickets, re-authentication. |
 | `modules/Portal.Catalog.psm1` | web, tools | Catalog loading and validation (also used by `tools/Test-CatalogItem.ps1`), VM-notes section injection, option lookups (sites, inventory, cloud lists, vault entries), server-side input validation, catalog editor (save, archive), handler inspection and skeleton creation. |
 | `modules/Portal.Jobs.psm1` | web, runner | Request store and state machine, approval rules, dispatcher, child-process start, inventory refresh orchestration and status. |
+| `modules/Portal.Migration.psm1` | web, runner, tests | Migration waves: steps, settings (`operations.migration`), wave store (`data/migration/waves`), step state and gating, step requests, facts recorded by the handlers. See [migration.md](migration.md). |
 | `modules/Portal.Sites.psm1` | web, tools | `Update-PortalConfig` (locked write with backup), vCenter site settings and credentials, out-of-process vCenter connection test, `Initialize-PortalConfiguration` (first run and migrations). |
 | `modules/Portal.Cloud.psm1` | web, tools | AWS / Azure connection settings (whitelisted keys), secret storage in the vault, out-of-process connection test, cloud lookups for the forms. |
 | `modules/Portal.Settings.psm1` | web, tools | Branding, teams, role mapping, VM-notes fields, policies, security policy validation, logo upload, team-scope migration. |
@@ -296,8 +297,8 @@ Modules are loaded by `Start-Portal.ps1` into the web server; job runners load o
 
 ## 9. Web front-end
 
-- Static files in `web/`: `index.html` (application shell), `login.html` (sign-in page with its own inline script), `assets/app.js` (requester / approver views, session handling), `assets/admin.js` (Admin tabs), `assets/branding.js` (applies colours, names and logo), `assets/portal.css`, `assets/vendor/qrcode.js` (QR code for MFA enrolment, bundled locally).
-- Vanilla JavaScript, no framework, no build step, no external CDN. Hash routes: `#/catalog`, `#/requests`, `#/approvals`, `#/all`, `#/admin`, `#/account`.
+- Static files in `web/`: `index.html` (application shell), `login.html` (sign-in page with its own inline script), `assets/app.js` (requester / approver views, session handling), `assets/admin.js` (Admin tabs), `assets/migration.js` (migration waves and Admin > Migration), `assets/branding.js` (applies colours, names and logo), `assets/portal.css`, `assets/vendor/qrcode.js` (QR code for MFA enrolment, bundled locally).
+- Vanilla JavaScript, no framework, no build step, no external CDN. Hash routes: `#/catalog`, `#/requests`, `#/approvals`, `#/all`, `#/admin`, `#/account`, `#/migration`.
 - Every state-changing call sends `X-Portal-Request: 1`; the `PortalCsrfGuard` middleware rejects non-GET `/api/*` calls without it (403). `/api/*` responses carry `Cache-Control: no-store`.
 - Forms are generated from the catalog item definition returned by `GET /api/catalog/:id`; dependent drop-downs call `POST /api/catalog/:id/options/:input`. The browser never receives handler names, fixed parameters or vault secrets.
 - Admin tabs are shown according to the permissions returned by `GET /api/me`: Catalog, Customization, vCenter connections, Cloud connections, Identity, Security, Vault, Local users, Audit.

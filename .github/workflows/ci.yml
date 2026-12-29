@@ -58,6 +58,8 @@ jobs:
           if ($r) { exit 1 }
       - name: ShellCheck
         run: shellcheck packaging/linux/*.sh packaging/ova/*.sh packaging/ova/scripts/*.sh packaging/ova/firstboot/*.sh
+      - name: Guest script templates (bash syntax)
+        run: for f in automation/lib/migration/*.sh; do bash -n "$f"; done
       - name: JavaScript syntax
         run: for f in web/assets/*.js demo/src/*.js; do node --check "$f"; done
       - name: Online demo builds

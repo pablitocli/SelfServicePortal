@@ -30,6 +30,7 @@ Import-Module (Join-Path $root 'modules/Portal.Jobs.psm1')     -Force
 Import-Module (Join-Path $root 'modules/Portal.Vault.psm1')    -Force
 Import-Module (Join-Path $root 'modules/Portal.Data.psm1')     -Force
 Import-Module (Join-Path $root 'modules/Portal.Storage.psm1')  -Force
+Import-Module (Join-Path $root 'modules/Portal.Migration.psm1') -Force
 Import-Module (Join-Path $root 'automation/lib/Portal.Report.psm1') -Force
 Import-Module (Join-Path $root 'automation/lib/Portal.Vsphere.psm1') -Force
 Import-Module (Join-Path $root 'automation/lib/Portal.CloudConnect.psm1') -Force
@@ -184,6 +185,22 @@ try {
     }
     $result = $outputs | Where-Object { $_ -is [System.Collections.IDictionary] -or $_ -is [pscustomobject] } | Select-Object -Last 1
     $result = ConvertTo-PortalHashtable $result
+
+    # A migration step reports per-VM results instead of throwing: a FAIL verdict makes the request Failed (the step
+    # page and the wave already show it; the request must not read "completed successfully").
+    $isWaveStep = ($req -is [System.Collections.IDictionary]) -and $req.Contains('migration') -and $req['migration']
+    if ($isWaveStep -and $result -and [string]$result['Verdict'] -eq 'FAIL') {
+        $parts = @(@([string]$result['Summary']) + @(@($result['Details']) | Where-Object { "$_" -match '\[FAIL\]' } | Select-Object -First 3) | Where-Object { $_ })
+        $why = "Step verdict FAIL: $($parts -join ' | ')"
+        foreach ($s in $global:JobSecrets) { if ($s -and $s.Length -ge 4) { $why = $why.Replace($s, '********') } }
+        Write-JobLog -Level ERROR $why
+        $null = Update-PortalRequest -Id $RequestId -Status 'Failed' -Actor 'runner' -Note 'Step verdict FAIL' -Mutate {
+            param($r) $r.result = $result; $r.error = $why; $r.job.finishedAt = Get-PortalTimestamp
+        }
+        Write-PortalAudit -Actor 'runner' -Action 'job.failed' -Target $RequestId -Details @{ error = $why }
+        exit 1
+    }
+    if ($result -and [string]$result['Verdict'] -eq 'WARN') { Write-JobLog -Level WARN "Finished with warnings: $([string]$result['Summary'])" }
 
     $null = Update-PortalRequest -Id $RequestId -Status 'Succeeded' -Actor 'runner' -Note 'Completed' -Mutate {
         param($r) $r.result = $result; $r.job.finishedAt = Get-PortalTimestamp

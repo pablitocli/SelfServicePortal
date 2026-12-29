@@ -52,12 +52,19 @@ $tmpSpec   = $null
 
 function Resolve-PortalFolder {
     <# Resolves "Datacenter/Folder/SubFolder" (as produced by the inventory collector) to a VM folder. #>
+    # "Datacenter" alone = the VM root folder of that datacenter. @() keeps a one-segment path a list (otherwise
+    # $parts[0] would be the first character of the name).
     param([string] $Path)
-    $parts = $Path -split '/' | Where-Object { $_ }
-    $dc = Get-Datacenter -Name $parts[0] -Server $vi
+    $parts = @("$Path" -split '/' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if (-not $parts.Count) { throw 'No VM folder was chosen.' }
+    $esc = { param($n) [System.Management.Automation.WildcardPattern]::Escape($n) }
+    $dc = @(Get-Datacenter -Name (& $esc $parts[0]) -Server $vi -ErrorAction SilentlyContinue | Where-Object { [string]$_.Name -eq $parts[0] }) | Select-Object -First 1
+    if (-not $dc) { throw "Datacenter '$($parts[0])' of the VM folder '$Path' was not found in $($vi.Name): refresh the inventory (Admin > vCenter connections) and choose the folder again." }
     $current = Get-Folder -Name 'vm' -Location $dc -Type VM -NoRecursion -Server $vi
     foreach ($p in ($parts | Select-Object -Skip 1)) {
-        $current = Get-Folder -Name $p -Location $current -Type VM -NoRecursion -Server $vi
+        $next = @(Get-Folder -Name (& $esc $p) -Location $current -Type VM -NoRecursion -Server $vi -ErrorAction SilentlyContinue | Where-Object { [string]$_.Name -eq $p }) | Select-Object -First 1
+        if (-not $next) { throw "VM folder '$Path' was not found (missing '$p'): refresh the inventory and choose the folder again." }
+        $current = $next
     }
     return $current
 }

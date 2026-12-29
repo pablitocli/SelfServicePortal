@@ -22,6 +22,7 @@ This document is the agreed development plan for the Self-Service Portal. Phase 
 | 2 | Platform enablers: scheduling, reports, software repository, dry-run, orchestration, connectors | **Partly done** (1.1.0): reports per request, software repository and baselines (Admin > Data files), dry run per item, blueprint orchestration with rollback, backup connector templates. Planned: E1 scheduling, report history. |
 | 3 | 21 new catalog items | **Done** (1.1.0), 25 items in total. Validated offline against stubs; validate each in a lab site before production. |
 | 3b | Troubleshooting, Aria Operations, batch build, day-2 and admin items from field scripts | **Done** (1.2.0), 48 items in total. Validated offline against stubs; validate each in a lab site before production. |
+| 3c | Migration waves (Veeam Backup & Replication + VMware Tools), from the field migration toolkit | **Done** (1.3.0): 12 ordered steps + 2 recovery steps + break-glass sweep, gating, dry run per step. Veeam steps validated offline only; run a lab wave first. |
 | 4 | API tokens, notifications, HA, key rotation, external vaults | Candidates |
 
 ## 2. Phase 1: Foundation and security (released)

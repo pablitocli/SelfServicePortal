@@ -51,7 +51,7 @@ Raise `jobs.maxConcurrent` only together with vCPU and memory.
 
 | Component | Required version | Notes |
 |---|---|---|
-| PowerShell | **7.4 or later** (runs on .NET 8) | The modules declare `#Requires -Version 7.2`, but the installers and the LDAP compatibility handling target 7.4 (`PWSH_MIN_VERSION=7.4.0` in `install.sh`). Windows PowerShell 5.1 is not supported; `Start-Portal.ps1` relaunches itself in `pwsh` if started from 5.1. |
+| PowerShell | **7.4 or later** (runs on .NET 8) | On Windows install the MSI edition (7.6 LTS): 7.7 and later ship only as MSIX, which service accounts and Task Scheduler cannot start. The modules declare `#Requires -Version 7.2`, but the installers and the LDAP compatibility handling target 7.4 (`PWSH_MIN_VERSION=7.4.0` in `install.sh`). Windows PowerShell 5.1 is not supported; `Start-Portal.ps1` relaunches itself in `pwsh` if started from 5.1. |
 | Pode | **2.14.x** (2.14.1 is pinned by `install.sh`) | `Start-Portal.ps1` refuses versions older than 2.10.0, but only 2.14.x is tested. `tools/Install-PortalPrerequisites.ps1` (Windows) installs the latest Pode from the Gallery when none is present; pin 2.14.1 yourself (see [installation-windows.md](installation-windows.md#4-powershell-modules)). |
 | VMware PowerCLI | 13.x (`VMware.PowerCLI`) or the renamed `VCF.PowerCLI` | Required for vSphere items, inventory and vCenter connection tests. The runner checks for the `VMware.VimAutomation.Core` module. |
 | AWS Tools for PowerShell | `AWS.Tools.Common`, `AWS.Tools.EC2`, `AWS.Tools.SecurityToken`, `AWS.Tools.SimpleSystemsManagement` | Optional: only for the AWS Cloud Ops items. `install.sh` also installs `AWS.Tools.Installer`. |

@@ -1,0 +1,90 @@
+{
+  "$schema": "../schema/catalog-item.schema.json",
+  "id": "migration-preflight",
+  "version": "1.0.0",
+  "enabled": true,
+  "name": "Migration: pre-flight inventory",
+  "category": "Migration",
+  "icon": "vm",
+  "summary": "Finds every VM of the wave in the source sites and checks it; records its network (DHCP / static).",
+  "description": "Read-only. Finds each VM of the wave in the source sites (not found or found twice = FAIL), checks disks Veeam cannot back up (physical RDM, independent: FAIL), snapshots, VMware Tools, name clashes in the target site, Veeam protection, and records the network of every VM through VMware Tools. With a guest login it also reads, through VMware Tools (no WinRM / SSH): DHCP / static per adapter, gateway and DNS, free space, pending reboot and the domain secure channel (Windows); network manager, cloud-init, iSCSI, network mounts, full disks, time sync, failed units and database ports (Linux).",
+  "owner": "Infrastructure Operations",
+  "tags": [
+    "Migration",
+    "Pre-flight",
+    "Read-only"
+  ],
+  "estimatedDuration": "5-20 min",
+  "access": {
+    "roles": [
+      "Requester",
+      "Approver",
+      "Admin"
+    ],
+    "teams": [
+      "@datacenter"
+    ]
+  },
+  "approval": {
+    "required": false
+  },
+  "migration": {
+    "step": "preflight"
+  },
+  "execution": {
+    "handler": "Invoke-MigrationPreflight.ps1",
+    "requiresVCenter": true,
+    "siteInput": "Site",
+    "timeoutMinutes": 90,
+    "fixedParameters": {}
+  },
+  "inputs": [
+    {
+      "name": "WaveId",
+      "label": "Wave",
+      "type": "text",
+      "hidden": true,
+      "required": true,
+      "validation": {
+        "pattern": "^WAVE-\\d{8}-[A-F0-9]{4}$"
+      }
+    },
+    {
+      "name": "Site",
+      "label": "Target site",
+      "type": "select",
+      "hidden": true,
+      "required": true,
+      "source": {
+        "type": "sites"
+      }
+    },
+    {
+      "name": "DryRun",
+      "label": "Validate only (nothing is changed)",
+      "type": "boolean",
+      "hidden": true,
+      "default": false
+    },
+    {
+      "name": "GuestChecks",
+      "label": "Check inside the guests (VMware Tools)",
+      "type": "boolean",
+      "default": true,
+      "group": "Options",
+      "help": "Uses the Windows / Linux guest credentials of Admin > Migration. Off = vCenter and Veeam checks only."
+    },
+    {
+      "name": "NoGuestAccess",
+      "label": "VMs with no known guest login",
+      "type": "textarea",
+      "group": "Options",
+      "required": false,
+      "placeholder": "One VM per line (e.g. an appliance its owner manages)",
+      "help": "Their IP is changed by their owner; the final sync takes them powered off.",
+      "validation": {
+        "maxLength": 4000
+      }
+    }
+  ]
+}

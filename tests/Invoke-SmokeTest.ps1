@@ -17,7 +17,7 @@ $env:SSP_PORTAL_ROOT = $temp
 foreach ($d in 'data/requests', 'data/inventory', 'logs/jobs') { $null = New-Item -ItemType Directory -Path (Join-Path $temp $d) -Force }   # not in a fresh clone
 Get-ChildItem (Join-Path $temp 'data/requests') -Filter 'REQ-*' | Remove-Item -Force
 
-'Portal.Core', 'Portal.Security', 'Portal.Vault', 'Portal.Identity', 'Portal.Auth', 'Portal.Data', 'Portal.Catalog', 'Portal.Jobs', 'Portal.Storage', 'Portal.Sites', 'Portal.Cloud', 'Portal.Settings', 'Portal.Web' |
+'Portal.Core', 'Portal.Security', 'Portal.Vault', 'Portal.Identity', 'Portal.Auth', 'Portal.Data', 'Portal.Catalog', 'Portal.Jobs', 'Portal.Migration', 'Portal.Service', 'Portal.Storage', 'Portal.Sites', 'Portal.Cloud', 'Portal.Settings', 'Portal.Web' |
     ForEach-Object { Import-Module (Join-Path $temp "modules/$_.psm1") -Force }
 Import-Module (Join-Path $temp "automation/lib/Portal.Vsphere.psm1") -Force
 Initialize-PortalConfiguration | Out-Null   # creates config/*.json from *.default.json (first run)
@@ -77,6 +77,17 @@ Write-PortalJson -Path (Join-Path $temp 'catalog/items/test-echo.json') -Value (
         @{ name = 'Message'; label = 'Message'; type = 'text'; required = $true; validation = @{ pattern = '^[a-z ]+$' } },
         @{ name = 'Count'; label = 'Count'; type = 'number'; default = 2; validation = @{ min = 1; max = 5 } })
 })
+Set-Content -Path (Join-Path $temp 'automation/handlers/Test-Verdict.ps1') -Value @'
+param([string] $Message, $Context)
+Write-JobLog "verdict test: $Message"
+return [ordered]@{ Verdict = $Message.ToUpper(); Summary = "0 of 1 VM(s) ready"; Details = @('APP01 [FAIL] guest login refused', 'APP02 [OK] done') }
+'@
+Write-PortalJson -Path (Join-Path $temp 'catalog/items/test-verdict.json') -Value ([ordered]@{
+    id = 'test-verdict'; version = '1.0.0'; enabled = $true; name = 'Verdict test'; category = 'Test'; summary = 'Test item'
+    access = @{ roles = @('Requester') }; approval = @{ required = $false }
+    execution = @{ handler = 'Test-Verdict.ps1'; requiresVCenter = $false; timeoutMinutes = 5 }
+    inputs = @(@{ name = 'Message'; label = 'Verdict'; type = 'text'; required = $true; validation = @{ pattern = '^[a-z]+$' } })
+})
 Set-Content -Path (Join-Path $temp 'catalog/items/broken.json') -Value '{ "id": "Broken Item", "version": "1", "name": "x" }'
 
 $requester = Get-PortalUserContext -AuthUser @{ Username = 'jdoe'; Name = 'John Doe'; Domain = 'CORP'; Groups = @('PortalUsers', 'SSP-Team-Infrastructure') }
@@ -131,14 +142,14 @@ Check 'Dependent lookup empty without parent' (@(Get-PortalLookupOptions -Item $
 Write-Host "`nInput validation" -ForegroundColor Cyan
 $good = @{ Site = 'DC1'; VMName = 'apptst01'; Description = 'Test'; Workload = 'App'
            Datastore = 'DC1-AP-DS01'; Folder = 'DC1/Portal-Provisioned'; CpuCount = '4'; MemoryGB = '8'; PortGroup = 'dvpg_prod_server_trust_504'
-           IpMode = 'Static'; IPAddress = '10.76.4.50'; SubnetMask = '255.255.254.0'; Gateway = '10.76.4.1'; Owner = 'owner@example.com'; CostCenter = 'CC100'
+           IpMode = 'Static'; IPAddress = '10.20.4.50'; SubnetMask = '255.255.254.0'; Gateway = '10.20.4.1'; Owner = 'owner@example.com'; CostCenter = 'CC100'
            NoteApplication = 'CRM'; NoteEnvironment = 'Production' }
 $v = Test-PortalRequestInput -Item $win -Submitted $good
 Check 'Valid Windows request accepted' $v.valid
 Check 'VM name upper-cased by transform' ($v.values.VMName -eq 'APPTST01')
 Check 'Default applied (AdditionalDiskGB=0)' ($v.values.AdditionalDiskGB -eq 0)
 Check 'Boolean default applied (PowerOn=true)' ($v.values.PowerOn -eq $true)
-$bad = $good.Clone(); $bad.Datastore = 'DC1-AP-DS02'; $bad.IPAddress = '10.76.4.999'; $bad.VMName = '1bad_name'; $bad.CpuCount = '64'
+$bad = $good.Clone(); $bad.Datastore = 'DC1-AP-DS02'; $bad.IPAddress = '10.20.4.999'; $bad.VMName = '1bad_name'; $bad.CpuCount = '64'
 $v2 = Test-PortalRequestInput -Item $win -Submitted $bad
 Check 'Injected datastore (below minFreeGB) rejected' ($v2.errors.Contains('Datastore'))
 Check 'Invalid IP rejected' ($v2.errors.Contains('IPAddress'))
@@ -287,7 +298,7 @@ Check 'AD team mapping (Infrastructure / Cloud)' ((($requester.teams) -join ',')
 $infraIds = @(Get-PortalCatalogForUser -User $requester).id; $cloudIds = @(Get-PortalCatalogForUser -User $cloudUser).id
 Check 'Infrastructure user sees infra items only' (($infraIds -contains 'vm-windows-2025') -and -not ($infraIds | Where-Object { $_ -like 'cloud-*' }))
 Check 'Cloud user sees cloud items only' (($cloudIds -contains 'cloud-aws-windows-2025') -and -not ($cloudIds | Where-Object { $_ -like 'vm-*' }))
-$teamItems = @(Get-PortalCatalog).items | Where-Object { $_.enabled -and $_.Contains('access') -and $_.access.Contains('teams') -and @($_.access.teams).Count }
+$teamItems = @(Get-PortalCatalog).items | Where-Object { $_.enabled -and $_.Contains('access') -and $_.access.Contains('teams') -and @($_.access.teams).Count -and -not $_.Contains('migration') }  # wave steps run from the wave page
 Check 'Admin sees every team item' (@(Get-PortalCatalogForUser -User $admin).Count -ge @($teamItems).Count -and @($teamItems).Count -ge 30)
 $cloudApprover = Get-PortalUserContext -AuthUser @{ Username = 'capp'; Name = 'Cloud Approver'; Domain = 'CORP'; Groups = @('PortalApprovers', 'SSP-Team-Cloud') }
 $winItem = Get-PortalCatalogItem -Id 'vm-windows-2025'
@@ -323,7 +334,7 @@ $w2 = Get-PortalCatalogItem -Id 'vm-windows-2025'
 Check 'VM notes fields editable live' (@($w2.inputs | Where-Object { $_.Contains('isNote') }).name -join ',' -eq 'NoteProject')
 $png = 'data:image/png;base64,' + [Convert]::ToBase64String([byte[]](0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A,0,0,0,0))
 Set-PortalBrandLogo -DataUrl $png -Actor 'LOCAL\admin'
-Check 'Logo stored and served' ((Get-PortalLogoPath) -and (Get-PortalBranding).logoUrl -like '/brand/logo*')
+Check 'Logo stored and served' ((Get-PortalLogoPath) -and (Get-PortalBranding).logoUrl -like 'brand/logo*')
 $svg = $false; try { Set-PortalBrandLogo -DataUrl 'data:image/svg+xml;base64,PHN2Zy8+' -Actor 'LOCAL\admin' } catch { $svg = $true }
 Check 'SVG logo refused' $svg
 Set-PortalSettings -Actor 'LOCAL\admin' -Settings @{ policies = @{ allowSelfApproval = $true; localUsersEnabled = $true; sessionDurationMinutes = 240 } }
@@ -439,7 +450,7 @@ $ss = Read-PortalJson -Path $sessFile; $before = $ss[$au.Sid].lastActivity
 $ss[$au.Sid].lastActivity = [datetime]::UtcNow.AddMinutes(-20).ToString('o'); Write-PortalJson -Path $sessFile -Value $ss
 $bg = @{ RemoteIp = '10.1.1.10'; Headers = @{ 'X-Portal-Background' = '1' }; Auth = @{ User = $au } }
 $null = Invoke-PortalApi -WebEvent $bg -Action { 'x' }
-Check 'Background polling does not count as activity' ((Read-PortalJson -Path $sessFile)[$au.Sid].lastActivity -eq $ss[$au.Sid].lastActivity)
+Check 'Background polling does not count as activity' ((ConvertTo-PortalUtc (Read-PortalJson -Path $sessFile)[$au.Sid].lastActivity) -eq (ConvertTo-PortalUtc $ss[$au.Sid].lastActivity))
 $ss = Read-PortalJson -Path $sessFile; $ss[$au.Sid].lastActivity = [datetime]::UtcNow.AddMinutes(-31).ToString('o'); Write-PortalJson -Path $sessFile -Value $ss
 $idle = Invoke-PortalApi -WebEvent $fake -Action { 'x' }
 Check 'Idle timeout (30 min) ends the session' ($idle.Status -eq 401 -and $idle.Body.fields.code -eq 'SESSION_IDLE')
@@ -681,6 +692,354 @@ if ($rq.Count) {
 }
 $cat12 = Get-PortalCatalog
 Check 'All 1.2 items load and validate' (@(@('vm-troubleshoot', 'vm-incident-evidence', 'aria-report', 'report-drs-compliance', 'report-change-impact', 'report-orphaned-vmdk', 'guest-local-groups', 'guest-data-disks', 'vm-move-folder', 'ad-move-computer', 'vm-windows-batch', 'dc-promote', 'spec-copy') | Where-Object { $id = $_; -not ($cat12.items | Where-Object id -eq $id) }).Count -eq 0)
+
+Write-Host "`n1.3: Migration waves (ordered steps, gating, facts)" -ForegroundColor Cyan
+$c13 = Read-PortalJson -Path $cfgPath; $c13.operations.Remove('migration')
+foreach ($t in $c13.teams) { $t.adGroups = @(if ($t.id -eq 'OpsTeamA') { 'SSP-Team-Infrastructure' } elseif ($t.id -eq 'CloudTeamB') { 'SSP-Team-Cloud' }) }
+Write-PortalJson -Path $cfgPath -Value $c13
+Initialize-PortalConfiguration | Out-Null
+Check 'Upgrade adds operations.migration with the defaults' ((Read-PortalJson -Path $cfgPath).operations.migration.credentials.veeam -eq 'migration-veeam')
+$c13 = Read-PortalJson -Path $cfgPath; $c13.operations.migration = Get-PortalMigrationDefaults; Write-PortalJson -Path $cfgPath -Value $c13   # neutral values (an edition may ship its own)
+$mUser  = Get-PortalUserContext -AuthUser @{ Username = 'mops'; Name = 'Migration Op'; Domain = 'CORP'; Groups = @('PortalUsers', 'SSP-Team-Infrastructure') }
+$mCloud = Get-PortalUserContext -AuthUser @{ Username = 'mcloud'; Name = 'Cloud Op'; Domain = 'CORP'; Groups = @('PortalUsers', 'SSP-Team-Cloud') }
+$ms = Get-PortalMigrationSettings
+Check 'Migration settings: defaults merged (no client values)' ($ms.renamePrefix -eq 'MIGRATED_' -and -not $ms.veeam.server -and @($ms.sourceSites).Count -eq 0)
+$pl = ConvertFrom-PortalMigrationVmList -Text "APP01, app01; DB01 # db`n# comment`nWEB01`nbad name!"
+Check 'VM list: separators, comments, duplicates, invalid names' ((($pl.names) -join ',') -eq 'APP01,DB01,WEB01,name!' -or ((($pl.names) -join ',') -eq 'APP01,DB01,WEB01,bad' -and $pl.errors.Count -eq 1))
+$e13 = try { New-PortalMigrationWave -Name 'Wave A' -VmList 'APP01' -TargetSite 'DC1' -User $mUser; '' } catch { [string]$_.Exception.Data['fields']['targetSite'] }
+Check 'Wave refused while no source site is configured' ($e13 -match 'source')
+$bad13 = try { Set-PortalMigrationSettings -Settings @{ sourceSites = @('DC1'); targetSites = @('DC1') } -Actor 'test'; $false } catch { $true }
+Check 'Settings: a site cannot be source and target' $bad13
+$null = Set-PortalMigrationSettings -Settings @{ sourceSites = @('DC2'); targetSites = @('DC1'); veeam = @{ server = 'vbr01.corp.example.com' } } -Actor 'test'
+Check 'Settings saved, partial sections completed' ((Get-PortalMigrationSettings).veeam.jobProfile.scheduleTime -eq '22:00' -and (Get-PortalMigrationSettings).veeam.server -eq 'vbr01.corp.example.com')
+Check 'Requester of the datacenter team may use migration' (Test-PortalMigrationAccess -User $mUser)
+Check 'Cloud-only user may not' (-not (Test-PortalMigrationAccess -User $mCloud))
+Check 'Wave steps hidden from the marketplace, the sweep tool too' (-not (@(Get-PortalCatalogForUser -User $admin).id | Where-Object { $_ -like 'migration-*' }))
+$e13 = try { New-PortalMigrationWave -Name 'Wave A' -VmList 'APP01' -TargetSite 'DC2' -User $mUser; '' } catch { [string]$_.Exception.Data['fields']['targetSite'] }
+Check 'Target cannot be a source site' ($e13 -match 'source site')
+$w13 = New-PortalMigrationWave -Name 'Wave A' -VmList "APP01`nDB01" -TargetSite 'DC1' -User $mUser
+Check 'Wave created (id, VMs, Open)' ($w13.id -match '^WAVE-\d{8}-[A-F0-9]{4}$' -and @($w13.vms).Count -eq 2 -and $w13.status -eq 'Open')
+$e13 = try { New-PortalMigrationWave -Name 'Wave B' -VmList 'db01' -TargetSite 'DC1' -User $mUser; '' } catch { [string]$_.Exception.Data['fields']['vms'] }
+Check 'A VM cannot be in two open waves' ($e13 -match $w13.id)
+$v13 = Get-PortalMigrationWaveView -Wave (Get-PortalMigrationWave -Id $w13.id)
+$st = @{}; foreach ($x in $v13.steps) { $st[$x.id] = $x }
+Check 'Steps in execution order (12 + 2 recovery)' (@($v13.steps).Count -eq 14 -and (($v13.steps | Select-Object -First 12 | ForEach-Object order) -join ',') -eq '1,2,3,4,5,6,7,8,9,10,11,12')
+Check 'Only the pre-flight can run first' ($st['preflight'].canRun -and -not $st['backup-job'].canRun -and -not $st['final-sync'].canRun -and -not $st['rollback'].canRun -and $st['backup-job'].reason -match 'Pre-flight')
+$e13 = try { $null = New-PortalMigrationStepRequest -WaveId $w13.id -StepId 'restore' -Mode Run -User $mUser; '' } catch { $_.Exception.Message }
+Check 'Out-of-order step refused' ($e13 -match 'first')
+$r13 = New-PortalMigrationStepRequest -WaveId $w13.id -StepId 'preflight' -Mode Validate -User $mUser
+$rq13 = Get-PortalRequest -Id $r13.id
+Check 'Step request: wave id, target site and dry run injected' ($rq13.values.WaveId -eq $w13.id -and $rq13.values.Site -eq 'DC1' -and $rq13.values.DryRun -eq $true -and $rq13.migration.step -eq 'preflight')
+$e13 = try { $null = New-PortalMigrationStepRequest -WaveId $w13.id -StepId 'preflight' -Mode Run -User $mUser; '' } catch { $_.Exception.Message }
+Check 'One step at a time per wave' ($e13 -match 'one step runs at a time')
+$e13 = try { $null = Set-PortalMigrationWaveDefinition -Id $w13.id -Name 'Wave A' -VmList 'APP01' -TargetSite 'DC1' -User $mUser; '' } catch { $_.Exception.Message }
+Check 'Definition locked while a step is active' ($e13 -match 'running')
+function Complete-TestRun($Id, $Verdict) { $null = Update-PortalRequest -Id $Id -Mutate { param($r) $r.status = 'Succeeded'; $r['result'] = [ordered]@{ Verdict = $Verdict } } }
+Complete-TestRun $r13.id 'OK'
+$st = @{}; foreach ($x in (Get-PortalMigrationWaveView -Wave (Get-PortalMigrationWave -Id $w13.id)).steps) { $st[$x.id] = $x }
+Check 'A validation run does not complete a step' ($st['preflight'].state -eq 'validated' -and -not $st['backup-job'].canRun)
+$r13 = New-PortalMigrationStepRequest -WaveId $w13.id -StepId 'preflight' -Mode Run -User $mUser; Complete-TestRun $r13.id 'WARN'
+$st = @{}; foreach ($x in (Get-PortalMigrationWaveView -Wave (Get-PortalMigrationWave -Id $w13.id)).steps) { $st[$x.id] = $x }
+Check 'Pre-flight done (WARN) unlocks backup job and local admin' ($st['preflight'].state -eq 'warn' -and $st['backup-job'].canRun -and $st['local-admin'].canRun -and -not $st['readiness'].canRun)
+$null = Set-PortalMigrationWaveDefinition -Id $w13.id -Name 'Wave A' -VmList "APP01`nDB01`nWEB01" -TargetSite 'DC1' -User $mUser
+$st = @{}; foreach ($x in (Get-PortalMigrationWaveView -Wave (Get-PortalMigrationWave -Id $w13.id)).steps) { $st[$x.id] = $x }
+Check 'New VM list: pre-flight must run again' ($st['preflight'].state -eq 'ready' -and -not $st['backup-job'].canRun -and $st['backup-job'].reason -match 'again')
+foreach ($sid in 'preflight', 'backup-job', 'local-admin') { $x = New-PortalMigrationStepRequest -WaveId $w13.id -StepId $sid -Mode Run -Inputs @{ Mode = 'Create' } -User $mUser; Complete-TestRun $x.id 'OK' }
+$x = New-PortalMigrationStepRequest -WaveId $w13.id -StepId 'network-mode' -Mode Run -Inputs @{ Changes = 'APP01=Keep' } -User $mUser
+$null = Update-PortalRequest -Id $x.id -Mutate { param($r) $r.status = 'Failed' }
+$st = @{}; foreach ($y in (Get-PortalMigrationWaveView -Wave (Get-PortalMigrationWave -Id $w13.id)).steps) { $st[$y.id] = $y }
+Check 'A failed optional step blocks until re-run or skipped' (-not $st['readiness'].canRun -and $st['readiness'].reason -match 'Optional')
+$e13 = try { $null = Set-PortalMigrationStepSkip -WaveId $w13.id -StepId 'network-mode' -User $mUser; '' } catch { $_.Exception.Message }
+Check 'Skipping needs a reason' ($e13 -match 'why')
+$null = Set-PortalMigrationStepSkip -WaveId $w13.id -StepId 'network-mode' -Reason 'all static' -User $mUser
+$e13 = try { $null = Set-PortalMigrationStepSkip -WaveId $w13.id -StepId 'readiness' -Reason 'x' -User $mUser; '' } catch { $_.Exception.Message }
+Check 'Mandatory steps cannot be skipped' ($e13 -match 'cannot be skipped')
+$x = New-PortalMigrationStepRequest -WaveId $w13.id -StepId 'readiness' -Mode Run -User $mUser; Complete-TestRun $x.id 'OK'
+$wv = Get-PortalMigrationWave -Id $w13.id
+$null = Update-PortalMigrationWave -Id $w13.id -Mutate { param($w) $w.steps['readiness'].runs[-1].at = (Get-Date).ToUniversalTime().AddHours(-30).ToString('o') }
+$null = Update-PortalRequest -Id $x.id -Mutate { param($r) $r['job'] = [ordered]@{ finishedAt = (Get-Date).ToUniversalTime().AddHours(-30).ToString('o') } }
+$st = @{}; foreach ($y in (Get-PortalMigrationWaveView -Wave (Get-PortalMigrationWave -Id $w13.id)).steps) { $st[$y.id] = $y }
+Check 'Final sync needs a fresh readiness check' (-not $st['final-sync'].canRun -and $st['final-sync'].reason -match 'old')
+$x = New-PortalMigrationStepRequest -WaveId $w13.id -StepId 'readiness' -Mode Run -User $mUser; Complete-TestRun $x.id 'OK'
+$st = @{}; foreach ($y in (Get-PortalMigrationWaveView -Wave (Get-PortalMigrationWave -Id $w13.id)).steps) { $st[$y.id] = $y }
+Check 'Fresh readiness unlocks the final sync' ($st['final-sync'].canRun)
+$fs = New-PortalMigrationStepRequest -WaveId $w13.id -StepId 'final-sync' -Mode Run -Inputs @{ OnShutdownTimeout = 'Abort' } -User $mUser
+Check 'Final sync needs an approval' ((Get-PortalRequest -Id $fs.id).status -eq 'PendingApproval')
+$null = Update-PortalRequest -Id $fs.id -Mutate { param($r) $r.status = 'Queued' }
+$vw = Get-PortalMigrationWaveView -Wave (Get-PortalMigrationWave -Id $w13.id)
+$e13 = try { $null = Set-PortalMigrationWaveStatus -Id $w13.id -Status Cancelled -User $mUser; '' } catch { $_.Exception.Message }
+Complete-TestRun $fs.id 'OK'
+$st = @{}; $vw = Get-PortalMigrationWaveView -Wave (Get-PortalMigrationWave -Id $w13.id); foreach ($y in $vw.steps) { $st[$y.id] = $y }
+Check 'Cut-over started: wave CutOver, preparation closed, rollback available' ($vw.status -eq 'CutOver' -and -not $st['preflight'].canRun -and $st['preflight'].reason -match 'cut-over' -and $st['rollback'].canRun -and $st['restore'].canRun)
+$null = Update-PortalMigrationWave -Id $w13.id -Mutate { param($w) $w.steps['readiness'].runs[-1].at = (Get-Date).ToUniversalTime().AddDays(-9).ToString('o') }
+$null = Update-PortalRequest -Id $x.id -Mutate { param($r) $r['job'] = [ordered]@{ finishedAt = (Get-Date).ToUniversalTime().AddDays(-9).ToString('o') } }
+$st = @{}; foreach ($y in (Get-PortalMigrationWaveView -Wave (Get-PortalMigrationWave -Id $w13.id)).steps) { $st[$y.id] = $y }
+Check 'After the cut-over started, the final sync can run again with an old readiness (readiness is closed)' ($st['final-sync'].canRun -and -not $st['readiness'].canRun)
+$e13b = try { $null = Set-PortalMigrationWaveStatus -Id $w13.id -Status Cancelled -User $mUser; '' } catch { $_.Exception.Message }
+Check 'A wave cannot be cancelled after the cut-over started' ($e13b -match 'roll it back')
+$e13 = try { $null = Set-PortalMigrationWaveDefinition -Id $w13.id -Name 'Wave A' -VmList 'APP01' -TargetSite 'DC1' -User $mUser; '' } catch { $_.Exception.Message }
+Check 'VM list frozen after the cut-over' ($e13 -match 'frozen')
+$e13 = try { $null = Set-PortalMigrationWaveStatus -Id $w13.id -Status Completed -User $mUser; '' } catch { $_.Exception.Message }
+Check 'Completion needs a successful validation' ($e13 -match 'validation')
+$inv13 = Read-PortalJson -Path (Join-Path $temp 'data/inventory/DC1.json'); $inv13.datastoreClusters = @(@{ name = 'DSC-APP-01'; freeGB = 9000 })
+Write-PortalJson -Path (Join-Path $temp 'data/inventory/DC1.json') -Value $inv13
+$rsItem = Get-PortalCatalogItem -Id 'migration-restore'
+$rsCl = [string](@(Get-PortalLookupOptions -Item $rsItem -InputName 'Cluster' -Values @{ Site = 'DC1' })[0].value)
+$rsDs = [string](@(Get-PortalLookupOptions -Item $rsItem -InputName 'DatastoreCluster' -Values @{ Site = 'DC1' })[0].value)
+foreach ($sid in 'restore', 'validate') { $x = New-PortalMigrationStepRequest -WaveId $w13.id -StepId $sid -Mode Run -Inputs $(if ($sid -eq 'restore') { @{ Cluster = $rsCl; DatastoreCluster = $rsDs; DisableJob = 'IfAllOk' } } else { @{} }) -User $mUser; Complete-TestRun $x.id 'OK' }
+$e13 = try { $null = Set-PortalMigrationWaveStatus -Id $w13.id -Status Completed -User $mUser; '' } catch { $_.Exception.Message }
+Check 'Completion without removing the break-glass accounts needs a comment' ($e13 -match 'break-glass')
+Set-PortalMigrationFacts -WaveId $w13.id -Step 'preflight' -Facts @{ verdict = 'OK'; vms = @(@{ name = 'APP01'; site = 'DC2'; family = 'windows'; status = 'OK' }) }
+$vw = Get-PortalMigrationWaveView -Wave (Get-PortalMigrationWave -Id $w13.id)
+Check 'Facts feed the VM table' ((@($vw.vmTable) | Where-Object name -eq 'APP01').sourceSite -eq 'DC2')
+$done = Set-PortalMigrationWaveStatus -Id $w13.id -Status Completed -Comment 'accounts removed by hand' -User $mUser
+Check 'Wave completed with a comment' ($done.status -eq 'Completed')
+$e13 = try { $null = New-PortalMigrationStepRequest -WaveId $w13.id -StepId 'validate' -Mode Run -User $mUser; '' } catch { $_.Exception.Message }
+Check 'A completed wave accepts no more runs' ($e13 -match 'Completed')
+$c13 = Get-PortalCatalog
+$migItems = @($c13.items | Where-Object { $_.Contains('migration') })
+Check 'All 14 migration items load and validate' ($migItems.Count -eq 14 -and @(Get-PortalMigrationSteps | Where-Object item | Where-Object { $i = $_.item; -not ($migItems | Where-Object id -eq $i) }).Count -eq 0)
+
+Write-Host "`nFirst connection: vCenter / Aria Operations discovery" -ForegroundColor Cyan
+$invD = Join-Path $temp 'data/inventory'
+Set-Content -LiteralPath (Join-Path $temp 'automation/Fake-VCenterDiscovery.ps1') -Value @'
+param([string] $Site)
+$ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $env:SSP_PORTAL_ROOT 'modules/Portal.Core.psm1') -Force
+Import-Module (Join-Path $env:SSP_PORTAL_ROOT 'modules/Portal.Vault.psm1') -Force
+$inv = Get-PortalPath -Name Inventory
+$d = Read-PortalJson -Path (Join-Path $inv 'fixture.discovery.json')
+$s = Get-PortalSite -Code $Site
+$cred = Get-PortalVaultCredential -Id $s.credential.id -Purpose site -Actor "site:$Site"   # the stored credential is usable out-of-process
+$d.vcenter.user = $cred.UserName
+$d.discoveredAt = Get-PortalTimestamp
+Write-PortalJson -Path (Join-Path $inv "$Site.discovery.json") -Value $d
+if (-not $d.ok) { exit 1 }
+Write-PortalJson -Path (Join-Path $inv "$Site.conn.json") -Value ([ordered]@{ ok = $true; testedAt = $d.discoveredAt; vcenter = $s.vcenter; clusters = @($d.clusters | ForEach-Object { $_.name }) })
+'@
+Set-Content -LiteralPath (Join-Path $temp 'automation/Fake-AriaDiscovery.ps1') -Value @'
+param([string] $Site)
+$ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $env:SSP_PORTAL_ROOT 'modules/Portal.Core.psm1') -Force
+Import-Module (Join-Path $env:SSP_PORTAL_ROOT 'modules/Portal.Vault.psm1') -Force
+$inv = Get-PortalPath -Name Inventory
+$d = Read-PortalJson -Path (Join-Path $inv 'fixture.aria.json')
+$s = Get-PortalSite -Code $Site
+$d.user = (Get-PortalVaultCredential -Id $s.aria.credential.id -Purpose site -Actor "aria:$Site").UserName
+$d.endpoint = $s.aria.endpoint; $d.discoveredAt = Get-PortalTimestamp
+Write-PortalJson -Path (Join-Path $inv "$Site.aria.discovery.json") -Value $d
+'@
+$fx = [ordered]@{
+    ok = $true; durationMs = 1200; certificateTrusted = $false
+    vcenter = [ordered]@{ name = 'vcenter-east-01.corp.example.com'; version = '8.0.3'; build = '24322831'; user = '' }
+    datacenters = @('DC-East')
+    clusters = @([ordered]@{ name = 'CL-PROD-APP'; hosts = 4; ha = $true; drs = $true }, [ordered]@{ name = 'CL-PROD-SQL'; hosts = 2; ha = $true; drs = $true })
+    hosts = @([ordered]@{ name = 'esx01.corp.example.com'; cluster = 'CL-PROD-APP'; version = '8.0.3'; dnsDomain = 'corp.example.com'; dnsServers = @('10.20.0.53', '10.20.1.53'); ntpServers = @('ntp.corp.example.com') })
+    datastores = @([ordered]@{ name = 'DS01'; capacityGB = 4096; freeGB = 2048 }); datastoreClusters = @()
+    portgroups = @([ordered]@{ name = 'dvpg-app-100'; vlanId = 100; kind = 'Distributed' })
+    folders = @([ordered]@{ name = 'Portal-Provisioned'; path = 'DC-East/Portal-Provisioned' })
+    templates = @([ordered]@{ name = 'TPL-WIN2025'; guestId = 'windows2022srvNext_64Guest'; guestOS = 'Microsoft Windows Server 2025 (64-bit)' }, [ordered]@{ name = 'TPL-ALMA9'; guestId = 'other5xLinux64Guest'; guestOS = 'AlmaLinux (64-bit)' })
+    customizationSpecs = @([ordered]@{ name = 'WIN-BASE'; osType = 'Windows' }); contentLibraries = @(); warnings = @()
+}
+Write-PortalJson -Path (Join-Path $invD 'fixture.discovery.json') -Value $fx
+$fakeVc = Join-Path $temp 'automation/Fake-VCenterDiscovery.ps1'
+$secretD = 'Vc-Disc0very-Secret!'
+$cn = Connect-PortalVCenter -Address 'https://vcenter-east-01.corp.example.com/ui' -Username 'svc-portal@vsphere.local' -Password $secretD -Actor 'tester' -ScriptPath $fakeVc
+$se = Get-PortalSite -Code 'EAST01'
+Check 'Connect a vCenter: code from the host name, name from the datacenter, site enabled' ($cn.ok -and $cn.created -and $cn.code -eq 'EAST01' -and $se.name -eq 'DC-East' -and $se.enabled -and $se.vcenter -eq 'vcenter-east-01.corp.example.com')
+Check 'Connect a vCenter: credential in the vault, used out-of-process' ((Get-PortalVaultEntry -Id 'vcenter-east01').username -eq 'svc-portal@vsphere.local' -and $cn.summary.user -eq 'svc-portal@vsphere.local' -and $se.credential.id -eq 'vcenter-east01')
+Check 'Connect a vCenter: clusters, DNS, folder and catalog values filled' (@($se.defaults.allowedClusters).Count -eq 2 -and $se.defaults.workloadClusters.App -eq 'CL-PROD-APP' -and $se.defaults.workloadClusters.DB -eq 'CL-PROD-SQL' -and $se.defaults.dnsDomain -eq 'corp.example.com' -and ($se.defaults.dnsServers -join ',') -eq '10.20.0.53,10.20.1.53' -and $se.defaults.vmFolder -eq 'Portal-Provisioned' -and $se.catalogValues.windowsTemplate -eq 'TPL-WIN2025' -and $se.catalogValues.linuxTemplate -eq 'TPL-ALMA9' -and $se.catalogValues.linuxCustomizationSpec -like 'TBD-*')
+Check 'Connect a vCenter: summary and changes returned; workload clusters checked' ($cn.summary.counts.templates -eq 2 -and @($cn.changes | Where-Object action -eq 'filled').Count -ge 8 -and (Read-PortalJson -Path (Join-Path $invD 'EAST01.conn.json')).workloadClusters.DB.found)
+Check 'Connect a vCenter: the password is in none of config, discovery file, site view, audit trail' (((Get-Content $cfgPath -Raw) -notmatch [regex]::Escape($secretD)) -and ((Get-Content (Join-Path $invD 'EAST01.discovery.json') -Raw) -notmatch [regex]::Escape($secretD)) -and ((Get-PortalSiteView | ConvertTo-Json -Depth 20) -notmatch [regex]::Escape($secretD)) -and ((Get-Content (Get-PortalPath -Name Audit) -Raw) -notmatch [regex]::Escape($secretD)))
+$audD = Get-Content (Get-PortalPath -Name Audit) | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object target -eq 'EAST01'
+Check 'Connect a vCenter: audited (create, credential, discover, connect)' (@(@('site.create', 'site.credential', 'site.discover', 'site.connect') | ForEach-Object { $a = $_; [bool]($audD | Where-Object action -eq $a) }) -notcontains $false)
+$vwD = @(Get-PortalSiteView) | Where-Object code -eq 'EAST01'
+Check 'Site view: last discovery and fields still at their discovered value' ($vwD.discovery.last.ok -and $vwD.discovery.vcenterAt -and @($vwD.discovery.fields) -contains 'defaults.vmFolder' -and @($vwD.allowedClusters).Count -eq 2 -and $vwD.portgroupFilter -eq '.*')
+$eDup = try { $null = Connect-PortalVCenter -Address 'vcenter-east-01.corp.example.com' -Username 'x@vsphere.local' -Password 'y' -Actor 'tester' -ScriptPath $fakeVc; '' } catch { $_.Exception.Message }
+Check 'Connect a vCenter: the same vCenter twice is refused' ($eDup -match 'already connected as site EAST01')
+
+# Re-discover: manual edits kept and reported, untouched discovered values updated, overwrite on request.
+Set-PortalSiteSettings -Code 'EAST01' -Settings @{ vmFolder = 'Ops-Built' } -Actor 'tester'
+$fx.templates = @(@($fx.templates | Where-Object name -ne 'TPL-WIN2025') + [ordered]@{ name = 'TPL-WIN2025-V2'; guestId = 'windows2022srvNext_64Guest'; guestOS = 'Microsoft Windows Server 2025 (64-bit)' })
+$fx.folders = @([ordered]@{ name = 'Portal-VMs'; path = 'DC-East/Portal-VMs' })
+Write-PortalJson -Path (Join-Path $invD 'fixture.discovery.json') -Value $fx
+$rd = Invoke-PortalSiteDiscovery -Code 'EAST01' -Actor 'tester' -ScriptPath $fakeVc
+$se = Get-PortalSite -Code 'EAST01'; $rdc = @{}; foreach ($c in $rd.changes) { $rdc[$c.field] = $c }
+Check 'Re-discover: manual VM folder kept and reported with the discovered value' ($se.defaults.vmFolder -eq 'Ops-Built' -and $rdc['defaults.vmFolder'].action -eq 'kept' -and $rdc['defaults.vmFolder'].discovered -eq 'Portal-VMs')
+Check 'Re-discover: a value still at its discovered value follows vCenter' ($se.catalogValues.windowsTemplate -eq 'TPL-WIN2025-V2' -and $rdc['catalogValues.windowsTemplate'].action -eq 'updated' -and $se.enabled)
+$rd2 = Invoke-PortalSiteDiscovery -Code 'EAST01' -Actor 'tester' -ScriptPath $fakeVc -Overwrite @('defaults.vmFolder', 'not.a.field')
+Check 'Re-discover: overwrite replaces only the listed manual value' ((Get-PortalSite -Code 'EAST01').defaults.vmFolder -eq 'Portal-VMs' -and @($rd2.changes | Where-Object action -eq 'overwritten').Count -eq 1)
+
+# Failure: nothing is left behind, the user can retry.
+$fx.ok = $false; $fx['error'] = 'Authentication failed for svc-portal@vsphere.local.'
+Write-PortalJson -Path (Join-Path $invD 'fixture.discovery.json') -Value $fx
+$cf = Connect-PortalVCenter -Address 'vc-west.corp.example.com' -Username 'svc-portal@vsphere.local' -Password 'bad' -Code 'west' -Actor 'tester' -ScriptPath $fakeVc
+Check 'Failed discovery: error returned, site and credential removed' (-not $cf.ok -and $cf.rolledBack -and $cf.error -match 'Authentication failed' -and -not (Get-PortalSite -Code 'WEST') -and -not (Get-PortalVaultEntry -Id 'vcenter-west'))
+$re = Invoke-PortalSiteDiscovery -Code 'EAST01' -Actor 'tester' -ScriptPath $fakeVc
+Check 'Failed re-discover changes nothing' (-not $re.ok -and (Get-PortalSite -Code 'EAST01').defaults.vmFolder -eq 'Portal-VMs' -and (Get-PortalSite -Code 'EAST01').enabled)
+$fx.ok = $true; $fx.Remove('error'); Write-PortalJson -Path (Join-Path $invD 'fixture.discovery.json') -Value $fx
+
+# A never-connected site (e.g. the example sites of a fresh installation) is taken over; with a failure it is restored.
+Set-PortalSiteSettings -Code 'PH1' -Settings @{ vcenter = 'vcenter-placeholder.example.com' } -New -Actor 'tester'
+$fx.ok = $false; $fx['error'] = 'timeout'; Write-PortalJson -Path (Join-Path $invD 'fixture.discovery.json') -Value $fx
+$cp = Connect-PortalVCenter -Address 'vc-ph.corp.example.com' -Username 'svc@vsphere.local' -Password 'pw-1' -Code 'PH1' -Actor 'tester' -ScriptPath $fakeVc
+$ph = Get-PortalSite -Code 'PH1'
+Check 'Never-connected site: failed take-over restores it' (-not $cp.ok -and $cp.adopted -and $ph -and $ph.vcenter -eq 'vcenter-placeholder.example.com' -and -not (Get-PortalVaultEntry -Id 'vcenter-ph1'))
+$fx.ok = $true; $fx.Remove('error'); Write-PortalJson -Path (Join-Path $invD 'fixture.discovery.json') -Value $fx
+$cp = Connect-PortalVCenter -Address 'vc-ph.corp.example.com' -Username 'svc@vsphere.local' -Password 'pw-1' -Code 'ph1' -Name 'Lab' -Actor 'tester' -ScriptPath $fakeVc
+$ph = Get-PortalSite -Code 'PH1'
+Check 'Never-connected site taken over; the name chosen by the user is kept' ($cp.ok -and $cp.adopted -and $ph.vcenter -eq 'vc-ph.corp.example.com' -and $ph.name -eq 'Lab' -and $ph.enabled -and $ph.defaults.workloadClusters.App -eq 'CL-PROD-APP')
+$eEx = try { $null = Connect-PortalVCenter -Address 'vc-other.corp.example.com' -Username 'svc@vsphere.local' -Password 'pw' -Code 'EAST01' -Actor 'tester' -ScriptPath $fakeVc; '' } catch { $_.Exception.Message }
+Check 'A connected site code cannot be taken over' ($eEx -match 'already exists')
+
+# Advanced settings: allow-list, port group filter and datastore floor.
+Set-PortalSiteSettings -Code 'EAST01' -Settings @{ allowedClusters = @('CL-PROD-APP'); portgroupFilter = '^dvpg-'; minDatastoreFreePercent = '12.5' } -Actor 'tester'
+$se = Get-PortalSite -Code 'EAST01'
+Check 'Allowed clusters always include the workload clusters; filter and floor saved' ((@($se.defaults.allowedClusters) -join ',') -eq 'CL-PROD-APP,CL-PROD-SQL' -and $se.defaults.portgroupFilter -eq '^dvpg-' -and $se.defaults.minDatastoreFreePercent -eq 12.5)
+$eRx = try { Set-PortalSiteSettings -Code 'EAST01' -Settings @{ portgroupFilter = '([' } -Actor 'tester'; '' } catch { $_.Exception.Message }
+$eMf = try { Set-PortalSiteSettings -Code 'EAST01' -Settings @{ minDatastoreFreePercent = 95 } -Actor 'tester'; '' } catch { $_.Exception.Message }
+Check 'Invalid port group filter / datastore floor refused' ($eRx -match 'regular expression' -and $eMf -match 'between 0 and 90')
+
+# Aria Operations: endpoint + account only.
+Write-PortalJson -Path (Join-Path $invD 'fixture.aria.json') -Value ([ordered]@{
+    ok = $true; version = 'VCF Operations 9.0.1'; certificateTrusted = $true; invalidCertificateAction = 'Fail'; authSource = 'CORP-AD'; authSourceReason = 'matches the domain'
+    authSources = @(@{ name = 'CORP-AD'; type = 'ACTIVE_DIRECTORY' }); virtualMachines = 640; warnings = @()
+    reportDefinitions = @(@{ id = 'd-vm'; name = 'VM Troubleshooting'; subject = @('VirtualMachine') }, @{ id = 'd-ds'; name = 'Datastores'; subject = @('Datastore') })
+    proposedReports = @(@{ id = 'd-vm'; name = 'VM Troubleshooting'; subject = @('VirtualMachine') }, @{ id = '../bad'; name = 'x'; subject = @() })
+})
+$fakeAria = Join-Path $temp 'automation/Fake-AriaDiscovery.ps1'
+$secretA = 'Ar1a-Disc0very-Secret!'
+$ar = Invoke-PortalSiteAriaDiscovery -Code 'EAST01' -Endpoint 'https://ops-east.corp.example.com/ui/' -Username 'svc-ops@corp.example.com' -Password $secretA -Actor 'tester' -ScriptPath $fakeAria
+$sa = (Get-PortalSite -Code 'EAST01').aria
+Check 'Aria discovery: endpoint normalised, account in the vault and used out-of-process' ($ar.ok -and $sa.endpoint -eq 'ops-east.corp.example.com' -and (Get-PortalVaultEntry -Id 'aria-east01').username -eq 'svc-ops@corp.example.com' -and $ar.user -eq 'svc-ops@corp.example.com')
+Check 'Aria discovery: auth source, certificate validation, VM reports set and Aria enabled' ($sa.enabled -and $sa.authSource -eq 'CORP-AD' -and $sa.invalidCertificateAction -eq 'Fail' -and (@($sa.reports | ForEach-Object id) -join ',') -eq 'd-vm')
+Check 'Aria discovery: the password is in none of config, discovery file, view, audit trail' (((Get-Content $cfgPath -Raw) -notmatch [regex]::Escape($secretA)) -and ((Get-Content (Join-Path $invD 'EAST01.aria.discovery.json') -Raw) -notmatch [regex]::Escape($secretA)) -and ((Get-PortalSiteView | ConvertTo-Json -Depth 20) -notmatch [regex]::Escape($secretA)) -and ((Get-Content (Get-PortalPath -Name Audit) -Raw) -notmatch [regex]::Escape($secretA)))
+Set-PortalSiteSettings -Code 'EAST01' -Settings @{ aria = @{ authSource = 'OTHER-SRC' } } -Actor 'tester'
+$ar2 = Invoke-PortalSiteAriaDiscovery -Code 'EAST01' -Actor 'tester' -ScriptPath $fakeAria
+Check 'Aria re-discover with the stored account: manual auth source kept and reported' ($ar2.ok -and (Get-PortalSite -Code 'EAST01').aria.authSource -eq 'OTHER-SRC' -and @($ar2.changes | Where-Object { $_.field -eq 'aria.authSource' -and $_.action -eq 'kept' }).Count -eq 1)
+$eAr = try { $null = Invoke-PortalSiteAriaDiscovery -Code 'EAST01' -Username 'only-user' -Actor 'tester' -ScriptPath $fakeAria; '' } catch { $_.Exception.Message }
+Check 'Aria discovery: account without password refused' ($eAr -match 'both')
+Check 'Aria discovery audited' ([bool](Get-Content (Get-PortalPath -Name Audit) | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.action -eq 'site.aria.discover' -and $_.target -eq 'EAST01' -and $_.details.ok }))
+
+Write-Host "`n1.5: Portal restart / stop, browser icon" -ForegroundColor Cyan
+Check 'Permission portal.manage: Admin only' ((Test-PortalPermission -User $admin -Permission 'portal.manage') -and -not (Test-PortalPermission -User $requester -Permission 'portal.manage'))
+$si = Get-PortalServiceInfo
+Check 'Service info: version, PID, mode and start command' ($si.version -match '^\d+\.\d+\.\d+$' -and $si.pid -eq $PID -and $si.mode -eq 'console' -and $si.startCommand)
+$runReq = @(Get-PortalRequestList -Status 'Running', 'Dispatched')
+$fakeRun = $null
+if (-not $runReq.Count) {
+    $rq15 = @(Get-ChildItem (Join-Path $temp 'data/requests') -Filter 'REQ-*.json' | Select-Object -First 1)
+    if ($rq15.Count) { $fakeRun = [IO.Path]::GetFileNameWithoutExtension($rq15[0].Name); $orig15 = (Get-PortalRequest -Id $fakeRun).status; $null = Update-PortalRequest -Id $fakeRun -Mutate { param($r) $r.status = 'Running' } }
+}
+$e15 = try { $null = Request-PortalServiceAction -Action Restart -Actor 'padmin'; '' } catch { "$($_.Exception.Data['status']) $($_.Exception.Message)" }
+Check 'Restart refused while jobs run (409), unless forced' ($e15 -match '^409 .*running')
+$a15 = Request-PortalServiceAction -Action Restart -Actor 'padmin' -Ip '10.0.0.5' -Force
+Check 'Restart recorded for this process and audited' ($a15.action -eq 'Restart' -and (Test-Path (Get-PortalServiceActionPath)) -and (((Get-Content (Get-PortalPath -Name Audit) -Tail 5) -join "`n") -match 'portal\.restart'))
+Check 'Start-Portal reads the action once (then it is gone)' ((Complete-PortalServiceAction) -eq 'Restart' -and (Complete-PortalServiceAction) -eq '' -and -not (Test-Path (Get-PortalServiceActionPath)))
+Write-PortalJson -Path (Get-PortalServiceActionPath) -Value @{ action = 'Stop'; pid = 1 }
+Check 'An action left by another process is ignored' ((Complete-PortalServiceAction) -eq '')
+if ($fakeRun) { $null = Update-PortalRequest -Id $fakeRun -Mutate { param($r) $r.status = $orig15 } }
+$png = 'data:image/png;base64,' + [Convert]::ToBase64String([byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) + [byte[]]::new(40))
+Set-PortalBrandFavicon -DataUrl $png -Actor 'test'
+$b15 = Get-PortalBranding
+Check 'Browser icon stored and exposed (/brand/favicon)' ($b15.faviconUrl -like 'brand/favicon?v=*' -and (Get-PortalFaviconPath) -like '*favicon.png' -and -not $b15.Contains('faviconFile'))
+$bad15 = try { Set-PortalBrandFavicon -DataUrl 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' -Actor 'test'; $false } catch { $true }
+$fake15 = try { Set-PortalBrandFavicon -DataUrl ('data:image/png;base64,' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes('<script>alert(1)</script>'))) -Actor 'test'; $false } catch { $true }
+Check 'Browser icon: SVG and non-PNG content refused' ($bad15 -and $fake15 -and (Get-PortalFaviconPath))
+Set-PortalBrandFavicon -DataUrl '' -Actor 'test'
+Check 'Browser icon removed' (-not (Get-PortalBranding).faviconUrl -and -not (Get-PortalFaviconPath))
+
+Write-Host "`n1.5: Secret base path" -ForegroundColor Cyan
+Check 'Base path: root by default' ((Get-PortalBasePath) -eq '')
+$gen = New-PortalBasePath
+Check 'Base path: generated secret is valid (16 characters)' ((Test-PortalBasePath $gen) -and $gen.Length -eq 17)
+Check 'Base path: invalid values refused (short, nested, traversal)' (-not (Test-PortalBasePath '/abc') -and -not (Test-PortalBasePath '/abcdefgh/x') -and -not (Test-PortalBasePath '/../../etc') -and -not (Test-PortalBasePath 'abcdefgh'))
+$i15 = Set-PortalServiceBasePath -Mode Custom -BasePath 'my-secret-path-01' -Actor 'padmin'
+Check 'Base path: custom path saved (applied after restart)' ($i15.configuredBasePath -eq '/my-secret-path-01' -and (Get-PortalBasePath) -eq '/my-secret-path-01')
+$e15 = try { $null = Set-PortalServiceBasePath -Mode Custom -BasePath '/x' -Actor 'padmin'; '' } catch { "$($_.Exception.Data['status'])" }
+Check 'Base path: invalid custom path = 422' ($e15 -eq '422')
+$null = Set-PortalServiceBasePath -Mode Root -Actor 'padmin'
+Check 'Base path: back to root' ((Get-PortalBasePath) -eq '')
+
+Write-Host "`n1.5.3: Role names" -ForegroundColor Cyan
+Set-PortalLocalUserEntry -Username 'caseadmin' -Roles 'admin' -Password 'Case-Admin-Pass-2026!' -Enabled $true -Actor 'test'
+$ca = Get-PortalUserContext -AuthUser @{ Username = 'caseadmin'; Domain = 'LOCAL'; PortalRoles = @('admin'); PortalTeams = @() }
+Check 'Role typed in lower case is stored and used as Admin (every role, every permission)' ((@(Get-PortalLocalUserList | Where-Object username -eq 'caseadmin').roles -ccontains 'Admin') -and ($ca.roles -ccontains 'Admin') -and ($ca.roles -ccontains 'Approver') -and (Test-PortalPermission -User $ca -Permission 'portal.manage'))
+
+Write-Host "`n1.6: Run a request again" -ForegroundColor Cyan
+$echo16 = Get-PortalCatalogItem -Id 'test-echo'
+$admin16 = Get-PortalUserContext -AuthUser @{ Username = 'padmin16'; Name = 'Admin 16'; Domain = 'CORP'; Groups = @('CORP\PortalAdmins') }
+$src16 = New-PortalRequest -Item $echo16 -Values (Test-PortalRequestInput -Item $echo16 -Submitted @{ Site = 'DC1'; Message = 'run again'; Count = '2' }).values -User $admin16
+$st16 = Get-PortalResubmitState -Request (Get-PortalRequest -Id $src16.id) -User $admin16
+Check 'Run again: refused while the request is not finished' (-not $st16.allowed -and $st16.reason -match 'not finished')
+$null = Update-PortalRequest -Id $src16.id -Mutate { param($r) $r.status = 'Failed'; $r['error'] = 'boom' }
+$src16 = Get-PortalRequest -Id $src16.id
+Check 'Run again: allowed for the requester / an Admin once finished' ((Get-PortalResubmitState -Request $src16 -User $admin16).allowed)
+$other16 = Get-PortalUserContext -AuthUser @{ Username = 'someone16'; Name = 'Someone'; Domain = 'CORP'; Groups = @('PortalUsers', 'SSP-Team-Infrastructure') }
+Check 'Run again: refused for another requester' (-not (Get-PortalResubmitState -Request $src16 -User $other16).allowed)
+$chk16 = Test-PortalRequestInput -Item $echo16 -Submitted $src16.inputs
+$new16 = New-PortalRequest -Item $echo16 -Values $chk16.values -User $admin16
+Set-PortalRequestResubmitLink -Source $src16 -New $new16 -User $admin16 -Edited $false
+$n16 = Get-PortalRequest -Id $new16.id; $s16 = Get-PortalRequest -Id $src16.id
+Check 'Run again: new request with the same values, linked both ways, source untouched' ($n16.id -ne $s16.id -and $n16.inputs.Message -eq 'run again' -and $n16.resubmittedFrom.id -eq $s16.id -and @($s16.resubmittedAs)[0].id -eq $n16.id -and $s16.status -eq 'Failed')
+Check 'Run again: goes through approval again and is audited' ($n16.status -eq 'PendingApproval' -and (((Get-Content (Get-PortalPath -Name Audit) -Tail 10) -join "`n") -match 'request\.resubmit'))
+$fakeMig = @{ id = 'REQ-X'; itemId = 'migration-restore'; status = 'Failed'; requester = @{ username = $admin16.username }; migration = @{ waveId = 'WAVE-20261106-ABCD'; step = 'restore' } }
+$sm16 = Get-PortalResubmitState -Request $fakeMig -User $admin16
+Check 'Run again: a migration step points to its wave instead' (-not $sm16.allowed -and $sm16.waveUrl -eq '#/migration/WAVE-20261106-ABCD/step/restore')
+
+Write-Host "`n1.6.1: Handler parameters" -ForegroundColor Cyan
+# PowerShell variable names ignore case: '$mode = ...' in a handler writes the parameter '$Mode' and its
+# [Validate*] / type attribute rejects the value (New-MigrationBackupJob: "ForwardForever is not a valid value for Mode").
+$clash161 = foreach ($f in @(Get-ChildItem (Join-Path $src 'automation/handlers'), (Join-Path $src 'automation') -Filter *.ps1 -File)) {
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
+    if (-not $ast.ParamBlock) { continue }
+    $pars = @($ast.ParamBlock.Parameters | Where-Object { @($_.Attributes | Where-Object { $_.TypeName.Name -match '^Validate' }).Count } | ForEach-Object { $_.Name.VariablePath.UserPath })
+    foreach ($a in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left -is [System.Management.Automation.Language.VariableExpressionAst] }, $true)) {
+        $n = $a.Left.VariablePath.UserPath
+        foreach ($pp in $pars) { if ($n -ieq $pp -and $n -cne $pp) { "$($f.Name):$($a.Extent.StartLineNumber) `$$n overwrites the parameter `$$pp" } }
+    }
+}
+Check "No handler overwrites a validated parameter through a variable of another case $(if ($clash161) { "($($clash161 -join '; '))" })" (-not @($clash161).Count)
+
+$bj161 = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $src 'automation/handlers/New-MigrationBackupJob.ps1'), [ref]$null, [ref]$null)
+$fn161 = $bj161.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-AdvancedArgs' }, $true)
+$adv161 = & {
+    function Set-VBRJobAdvancedBackupOptions { param($Job, [string] $Algorithm, [bool] $TransformFullToSyntethic, [bool] $TransformIncrementsToSyntethic, [System.DayOfWeek[]] $TransformToSyntethicDays, [bool] $EnableFullBackup) }
+    $warn = [System.Collections.Generic.List[string]]::new()
+    . ([scriptblock]::Create($fn161.Extent.Text))
+    [pscustomobject]@{ Fs = Get-AdvancedArgs 'ForwardSyntheticFull' 'Saturday'; Ff = Get-AdvancedArgs 'ForwardForever' 'Saturday'; Ri = Get-AdvancedArgs 'ReverseIncremental' 'Saturday'; Warn = @($warn) }
+}
+Check 'Backup mode: Veeam parameter names taken from the cmdlet ("Syntethic" spelling)' ($adv161.Fs.Algorithm -eq 'Incremental' -and $adv161.Fs.TransformFullToSyntethic -eq $true -and @($adv161.Fs.TransformToSyntethicDays) -contains 'Saturday' -and -not $adv161.Fs.ContainsKey('TransformFullToSynthetic') -and -not $adv161.Warn.Count)
+Check 'Backup mode: forever forward incremental / reverse incremental' ($adv161.Ff.TransformFullToSyntethic -eq $false -and $adv161.Ff.EnableFullBackup -eq $false -and $adv161.Ri.Algorithm -eq 'ReverseIncremental' -and $adv161.Ri.Count -eq 1)
+
+Write-Host "`n1.6.4: Migration step verdict" -ForegroundColor Cyan
+$vItem = Get-PortalCatalogItem -Id 'test-verdict'
+$vRun = {
+    param($verdict, [switch] $NotAStep)
+    $r = New-PortalRequest -Item $vItem -Values (Test-PortalRequestInput -Item $vItem -Submitted @{ Message = $verdict }).values -User $requester
+    if (-not $NotAStep) { $null = Update-PortalRequest -Id $r.id -Mutate { param($q) $q['migration'] = [ordered]@{ waveId = 'WAVE-20261111-TEST'; step = 'local-admin'; mode = 'Run' } } }
+    Invoke-PortalJobDispatcher
+    $dl = (Get-Date).AddSeconds(60)
+    do { Start-Sleep -Seconds 1; $x = Get-PortalRequest -Id $r.id } while ($x.status -notin 'Succeeded', 'Failed' -and (Get-Date) -lt $dl)
+    $x
+}
+$vf = & $vRun 'fail'
+Check "Step with verdict FAIL ends Failed, not 'completed successfully' (status=$($vf.status))" ($vf.status -eq 'Failed' -and $vf.error -match 'Step verdict FAIL' -and $vf.error -match 'APP01 \[FAIL\]' -and $vf.error -notmatch 'APP02' -and $vf.result.Verdict -eq 'FAIL' -and (Get-PortalRequestLog -Id $vf.id) -notmatch 'completed successfully')
+$vw = & $vRun 'warn'
+Check "Step with verdict WARN ends Succeeded with a warning line (status=$($vw.status))" ($vw.status -eq 'Succeeded' -and (Get-PortalRequestLog -Id $vw.id) -match 'Finished with warnings')
+$vn = & $vRun 'fail' -NotAStep
+Check "A report item (not a wave step) with findings FAIL still ends Succeeded (status=$($vn.status))" ($vn.status -eq 'Succeeded')
+
+Write-Host "`n1.6.6: Stored timestamps stay UTC" -ForegroundColor Cyan
+$tzPath = Join-Path $temp 'data/tz-check.json'
+$stamp = '2026-11-16T19:29:42.1234567Z'
+Write-PortalJson -Path $tzPath -Value ([ordered]@{ shutdownUtc = $stamp; plain = '2026-11-16 19:29:42'; none = '' })
+$tzBack = Read-PortalJson -Path $tzPath
+$utcBack = ConvertTo-PortalUtc $tzBack.shutdownUtc
+Check "A timestamp read back from a JSON file keeps its UTC value (server offset $([TimeZoneInfo]::Local.BaseUtcOffset))" ($utcBack.Kind -eq 'Utc' -and $utcBack.ToString('yyyy-MM-ddTHH:mm:ss') -eq '2026-11-16T19:29:42')
+Check 'Strings with Z, without zone, and [datetime] values all convert to the same UTC instant' ((ConvertTo-PortalUtc $stamp).ToString('HH:mm:ss') -eq '19:29:42' -and (ConvertTo-PortalUtc $tzBack.plain).ToString('HH:mm:ss') -eq '19:29:42' -and (ConvertTo-PortalUtc ([datetime]::Parse($stamp))).ToString('HH:mm:ss') -eq '19:29:42' -and $null -eq (ConvertTo-PortalUtc $tzBack.none))
+$tzBad = [datetime]::Parse([string]$tzBack.shutdownUtc).ToUniversalTime()
+Check 'Documented failure mode reproduced: [string] + Parse shifts by the local offset (when the server is not on UTC)' ([TimeZoneInfo]::Local.BaseUtcOffset -eq [TimeSpan]::Zero -or $tzBad -ne $utcBack)
 
 Write-Host ("`nResult: {0} passed, {1} failed  (temp root: {2})" -f $pass, $fail, $temp) -ForegroundColor ($fail ? 'Red' : 'Green')
 exit $fail

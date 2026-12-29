@@ -5,7 +5,7 @@ This guide covers day-2 operation of the Self-Service Portal: backup and restore
 ## Contents
 
 1. [Backup and restore](#1-backup-and-restore)
-2. [Upgrades and migrations](#2-upgrades-and-migrations)
+2. [Upgrades and migrations](#2-upgrades-and-migrations) - [restart, stop, portal address](#21-restart-stop-and-the-portal-address-admin--portal)
 3. [Logs](#3-logs)
 4. [Audit events](#4-audit-events)
 5. [Monitoring and health](#5-monitoring-and-health)
@@ -85,7 +85,8 @@ Restore: install the **same release** (or extract it), stop the portal, copy the
 |---|---|
 | Linux | `sudo ./packaging/linux/install.sh --upgrade` from the new release: pre-upgrade backup to `/var/backups/ssp`, code replaced, configuration/data/logs/`/etc/ssp` preserved, edited catalog items kept with the new shipped version put aside in `/var/lib/ssp/upgrades/<ts>/` ([installation-linux.md section 10](installation-linux.md#10-upgrade)) |
 | Appliance | Same, from `/var/tmp` ([ova.md section 8](ova.md#8-updating-the-appliance)) |
-| Windows | Stop, copy the new code over the folder keeping `catalog/items`, start ([installation-windows.md section 14](installation-windows.md#14-upgrade)) |
+| Windows (scheduled task) | `Install-Portal.ps1` of the new release: stops the task, replaces the code, keeps configuration, data, logs and edited catalog items ([installation-windows.md section 14](installation-windows.md#14-upgrade)) |
+| Started by hand | Stop (Admin > Portal > Stop), then `pwsh -File .\tools\Update-PortalFiles.ps1 -Package <release archive>` from the portal folder: same rules as the installer, edited catalog items kept with `<item>.new`. Archives extract to a folder without the version, so the portal keeps one path across releases; `-ImportFrom <old folder>` moves the configuration, data (vault included) and logs of an older, versioned folder. |
 
 At the first start of the new release the portal upgrades its configuration by itself:
 
@@ -111,6 +112,20 @@ A new release can run next to the production portal on the same server, on anoth
 4. Start it with the service account: `pwsh -File Start-Portal.ps1` (or a second service / scheduled task with its **own name**).
 5. Be aware that both instances act on the same vCenters and clouds: approve only test requests on the validation instance, or keep its sites disabled until you are ready.
 6. To switch over: stop both, back up production, then move the port back (`Set-PortalEndpoint.ps1 -Port <production port>`) on the new folder and point the service at it — or upgrade the production folder in place.
+
+### 2.1 Restart, stop and the portal address (Admin > Portal)
+
+Admins (permission `portal.manage`) restart or stop the portal from **Admin > Portal**, with a re-authentication:
+
+| How the portal runs | Restart | Stop / start again |
+|---|---|---|
+| systemd (`ssp-portal`) | the process ends with code 75 and systemd starts it (`Restart=on-failure`) | `sudo systemctl start ssp-portal` |
+| Windows scheduled task (`-Supervisor ScheduledTask`, set by `Install-Portal.ps1`) | a helper starts the task again (or the portal directly if the account may not start tasks) | `Start-ScheduledTask -TaskName SelfServicePortal` |
+| console | restarts in the same console | `pwsh -File .\Start-Portal.ps1` |
+
+A restart reloads configuration, modules, catalog and web files (apply an update by copying the files, then *Restart*). Sessions are in memory, so everybody signs in again. The action is refused while jobs run unless confirmed: on Windows they keep running and are picked up again; under systemd they end with the service.
+
+**Secret path.** With `portal.basePath` set (for example `/k7Qf3x9zP2mAcTuV`) the portal answers only on `https://<server>:<port>/<path>/`; every other URL, the root included, answers 404. New installations get a random path (Windows `-NoSecretPath`, Linux `--no-secret-path` to keep the root). Change it in *Admin > Portal > Portal address* or with `tools/Set-PortalEndpoint.ps1 -NewSecretPath` / `-BasePath '/path'` / `-BasePath ''`; it takes effect at the next restart. It hides the portal from scanners and from people who only know the server name; it is not a password (keep MFA, keep the link private, behind a reverse proxy forward the same path).
 
 ## 3. Logs
 
@@ -337,6 +352,10 @@ Message (Admin > Vault, job errors, connection tests):
 | Running job must be stopped | Cancel is only possible before dispatch. Kill the runner process (its PID is `job.pid` in `data/requests/<REQ>.json` and in the job log); the dispatcher marks the request `Failed` on its next pass. |
 | Handler refused: *outside the allowed handler folders* | Add the folder to `automation.allowedHandlerRoots`. |
 | `Vault entry '<id>' is not allowed for item '<id>'` | The entry's scope does not include the item (or the request's team). |
+| `Vault entry '<id>' not found` in a migration step | Admin > Migration > Credentials holds vault entry **ids** (Admin > Vault, column Id), not user names. |
+| Guest step: *Failed to authenticate with the guest operating system* | Wrong guest account for that VM (domain account on a VM outside the domain, wrong password, account locked). |
+| Guest step: *Could not locate "Powershell" script interpreter* | Before 1.6.2: the script was too large for the guest command line (fixed). Otherwise run `pwsh -File tools/Test-PortalGuestOps.ps1 -Site <code> -VMName <vm> -CredentialId <vault id>`: it checks the portal's vCenter account and its *Guest operations* privileges, the guest credential, and small / large scripts the way a job runs them. |
+| Guest step: *the script could not be copied to the guest* | Large Windows scripts are copied with VMware Tools file transfer: HTTPS 443 from the portal to the ESXi host of the VM must be open. |
 
 ### 6.6 Inventory not refreshing
 

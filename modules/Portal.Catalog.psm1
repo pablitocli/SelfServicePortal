@@ -212,6 +212,15 @@ function Test-PortalCatalogDefinition {
     if ($ariaMode -and @('required', 'optional') -notcontains $ariaMode) { $err.Add("execution.aria must be 'required' or 'optional'.") }
     if ($ariaMode -and -not (Get-Prop $exec 'requiresVCenter' $true)) { $err.Add('execution.aria needs a site: set execution.requiresVCenter = true.') }
 
+    # Migration steps (run from a migration wave, hidden from the marketplace): fixed WaveId / Site / DryRun inputs.
+    $mig = Get-Prop $Item 'migration'
+    if ($mig) {
+        $ms = [string](Get-Prop $mig 'step' '')
+        if ($ms -notmatch '^[a-z][a-z0-9-]{2,40}$') { $err.Add("migration.step '$ms' is not a valid step id.") }
+        $needs = if ($ms -like 'tool-*') { @() } else { @('WaveId', 'Site', 'DryRun') }      # tool-* items are not tied to a wave
+        foreach ($need in $needs) { if (-not $seen.Contains($need)) { $err.Add("Migration items need a '$need' input (filled by the wave page).") } }
+    }
+
     $cloud = Get-Prop $exec 'cloud'
     if ($cloud -and @('aws', 'azure') -notcontains $cloud) { $err.Add("execution.cloud must be 'aws' or 'azure'.") }
     if ($cloud -and (Get-Prop $exec 'requiresVCenter' $true)) { $err.Add('Cloud items must set execution.requiresVCenter = false.') }
@@ -339,15 +348,17 @@ function ConvertTo-PortalPublicItem {
         estimatedDuration = Get-Prop $Item 'estimatedDuration' ''
         approvalRequired  = [bool](Get-Prop (Get-Prop $Item 'approval') 'required' $false)
         teams             = @(Get-Prop (Get-Prop $Item 'access') 'teams' @())
+        migrationStep     = [string](Get-Prop (Get-Prop $Item 'migration') 'step' '')
         inputs            = @($Item.inputs)
     }
 }
 
 function Get-PortalCatalogForUser {
+    <# Marketplace items of a user. Migration steps (property "migration") run from the Migration section instead. #>
     [CmdletBinding()]
     param([Parameter(Mandatory)] $User)
     return @((Get-PortalCatalog).items |
-        Where-Object { Test-PortalItemAccess -Item $_ -User $User } |
+        Where-Object { -not (Get-Prop $_ 'migration') -and (Test-PortalItemAccess -Item $_ -User $User) } |
         ForEach-Object { ConvertTo-PortalPublicItem -Item $_ })
 }
 
@@ -442,7 +453,7 @@ function Get-PortalLookupOptions {
         if ($dirId -notmatch '^[A-Za-z0-9_-]{1,40}$') { return @() }
         $cache = Join-Path (Get-PortalPath -Name Inventory) "ad-$dirId-ous.json"
         $c = Read-PortalJson -Path $cache
-        $fresh = $c -and $c.Contains('fetchedAt') -and ((Get-Date).ToUniversalTime() - [datetime]::Parse([string]$c.fetchedAt).ToUniversalTime()).TotalMinutes -lt 15
+        $fresh = $c -and $c.Contains('fetchedAt') -and ((Get-Date).ToUniversalTime() - (ConvertTo-PortalUtc $c.fetchedAt)).TotalMinutes -lt 15
         if (-not $fresh) {
             $p = Get-PortalIdentityProvider -Id $dirId -EnabledOnly | Select-Object -First 1
             if (-not $p -or $p.flavor -ne 'ad') { throw "Directory '$dirId' is not an enabled Active Directory provider." }

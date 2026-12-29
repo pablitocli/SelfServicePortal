@@ -12,6 +12,9 @@
     Do not leave enabled in production.
 .PARAMETER Http
     Lab only: listen on plain HTTP (ignores protocol/certificate from the configuration).
+.PARAMETER Supervisor
+    What starts the portal, so that Admin > Portal > Restart can start it again: ScheduledTask (set by
+    packaging/windows/Install-Portal.ps1). systemd is detected; without it the portal restarts in the same console.
 .NOTES
     Requires PowerShell 7.2+. If launched from Windows PowerShell 5.1 the script relaunches itself in
     pwsh.exe automatically (this file is kept 5.1-parseable for that reason; the modules are PS7-only).
@@ -19,7 +22,7 @@
     pwsh -File .\Start-Portal.ps1
 #>
 [CmdletBinding()]
-param([switch] $Http, [switch] $ShowErrors)
+param([switch] $Http, [switch] $ShowErrors, [ValidateSet('', 'ScheduledTask')] [string] $Supervisor = '')
 
 $ErrorActionPreference = 'Stop'
 
@@ -38,6 +41,7 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
     Write-Host "Windows PowerShell $($PSVersionTable.PSVersion) detected - relaunching in $exe" -ForegroundColor Yellow
     $relaunch = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
     if ($Http) { $relaunch += '-Http' }
+    if ($Supervisor) { $relaunch += '-Supervisor', $Supervisor }
     if ($ShowErrors) { $relaunch += '-ShowErrors' }
     & $exe @relaunch
     exit $LASTEXITCODE
@@ -45,6 +49,7 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
 
 $root = $PSScriptRoot
 $env:SSP_PORTAL_ROOT = $root
+if ($Supervisor) { $env:SSP_SUPERVISOR = $Supervisor }
 
 # --- Remove Mark-of-the-Web from the whole portal tree ----------------------------------------------------
 # Files extracted from a downloaded zip are "blocked" and PowerShell asks "Run once?" for every script/module.
@@ -56,7 +61,7 @@ if ($IsWindows) {
 }
 
 Import-Module Pode -MinimumVersion 2.10.0 -ErrorAction Stop
-$portalModules = 'Portal.Core', 'Portal.Security', 'Portal.Vault', 'Portal.Identity', 'Portal.Auth', 'Portal.Data', 'Portal.Catalog', 'Portal.Jobs',
+$portalModules = 'Portal.Core', 'Portal.Security', 'Portal.Vault', 'Portal.Identity', 'Portal.Auth', 'Portal.Data', 'Portal.Catalog', 'Portal.Jobs', 'Portal.Migration', 'Portal.Service',
                  'Portal.Storage', 'Portal.Sites', 'Portal.Cloud', 'Portal.Settings', 'Portal.Web' |
     ForEach-Object { Join-Path $root "modules/$_.psm1" }
 $portalModules | ForEach-Object { Import-Module $_ -Force }
@@ -83,12 +88,14 @@ Start-PodeServer -Threads 8 -RootPath $root {
     #region Endpoint & logging --------------------------------------------------------------------------
     $cfg = Get-PortalConfig
     if ($Http -or $cfg.portal.protocol -ne 'Https') {
-        Add-PodeEndpoint -Address $cfg.portal.address -Port $cfg.portal.port -Protocol Http
+        Add-PodeEndpoint -Address $cfg.portal.address -Port $cfg.portal.port -Protocol Http -Force
     }
     else {
         $thumb = ([string]$cfg.portal.certificateThumbprint) -replace '[^0-9A-Fa-f]', ''
         $certFile = if ($cfg.portal.Contains('certificateFile')) { [string]$cfg.portal.certificateFile } else { '' }
-        $ep = @{ Address = $cfg.portal.address; Port = $cfg.portal.port; Protocol = 'Https' }
+        # Force: Pode refuses non-localhost addresses when the account is not a Windows administrator, although its socket
+        # listener does not need it. The portal service account (gMSA) is deliberately not an administrator.
+        $ep = @{ Force = $true; Address = $cfg.portal.address; Port = $cfg.portal.port; Protocol = 'Https' }
         if ($certFile) {
             # PEM (certificate + certificateKeyFile) or PFX (+ password from an environment variable). Linux / appliance default.
             if (-not (Test-Path -LiteralPath $certFile)) { throw "portal.certificateFile '$certFile' not found." }
@@ -126,6 +133,13 @@ Start-PodeServer -Threads 8 -RootPath $root {
     New-PodeLoggingMethod -File -Name 'pode-requests' -Path (Join-Path $root 'logs') | Enable-PodeRequestLogging
 
     foreach ($m in $portalModules) { Import-PodeModule -Path $m }
+    # Secret base path (portal.basePath): every page and API lives under it; anything else answers 404.
+    $bp = Get-PortalBasePath
+    $env:SSP_ACTIVE_BASEPATH = $bp
+    if ($bp) {
+        Write-Host "Portal URL: https://<server>:$($cfg.portal.port)$bp/" -ForegroundColor Yellow
+        Add-PodeRoute -Method Get -Path $bp -ArgumentList $bp -ScriptBlock { param($base) Move-PodeResponseUrl -Url "$base/" }
+    }
     #endregion
 
     #region Security: sessions, sign-in, CSRF guard ---------------------------------------------------------
@@ -147,7 +161,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     #   1. POST /api/auth/login (JSON) runs every check (lockout, local / AD / OpenLDAP, roles, MFA) and returns a
     #      single-use ticket valid for 60 seconds, bound to the client IP;
     #   2. the login page posts the ticket to /login, where this form scheme redeems it and Pode issues the session.
-    New-PodeAuthScheme -Form | Add-PodeAuth -Name 'Portal' -FailureUrl '/login?error=1' -SuccessUrl '/' -ScriptBlock {
+    New-PodeAuthScheme -Form | Add-PodeAuth -Name 'Portal' -FailureUrl "$bp/login?error=1" -SuccessUrl "$bp/" -ScriptBlock {
         param($username, $password)
         $meta = Get-PortalRequestMeta -WebEvent $WebEvent
         $user = Use-PortalLoginTicket -Ticket $password -Ip $meta.ip
@@ -160,7 +174,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     }
 
     # State-changing API calls must carry X-Portal-Request: 1 (not settable cross-site without CORS).
-    Add-PodeMiddleware -Name 'PortalCsrfGuard' -Route '/api/*' -ScriptBlock {
+    Add-PodeMiddleware -Name 'PortalCsrfGuard' -Route "$bp/api/*" -ScriptBlock {
         if ($WebEvent.Method -ne 'get' -and (Get-PodeHeader -Name 'X-Portal-Request') -ne '1') {
             Write-PodeJsonResponse -StatusCode 403 -Value @{ error = 'Missing anti-forgery header.' }
             return $false
@@ -172,28 +186,35 @@ Start-PodeServer -Threads 8 -RootPath $root {
     #endregion
 
     #region Pages -----------------------------------------------------------------------------------------
-    Add-PodeStaticRoute -Path '/assets' -Source (Join-Path $root 'web/assets')
+    Add-PodeStaticRoute -Path "$bp/assets" -Source (Join-Path $root 'web/assets')
 
     # Public branding (login page needs it before authentication).
-    Add-PodeRoute -Method Get -Path '/api/branding' -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/branding" -ScriptBlock {
         try { Write-PodeJsonResponse -Value (Get-PortalBranding) -Depth 5 }
         catch { Write-PodeJsonResponse -StatusCode 500 -Value @{ error = 'Branding unavailable.' } }
     }
-    Add-PodeRoute -Method Get -Path '/brand/logo' -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/brand/favicon" -ScriptBlock {
+        $ico = Get-PortalFaviconPath
+        if (-not $ico) { Set-PodeResponseStatus -Code 404; return }
+        Set-PodeHeader -Name 'Cache-Control' -Value 'public, max-age=86400'
+        Set-PodeHeader -Name 'X-Content-Type-Options' -Value 'nosniff'
+        Write-PodeFileResponse -Path $ico -ContentType $(if ($ico -like '*.ico') { 'image/x-icon' } else { 'image/png' })
+    }
+    Add-PodeRoute -Method Get -Path "$bp/brand/logo" -ScriptBlock {
         $logo = Get-PortalLogoPath
         if (-not $logo) { Set-PodeResponseStatus -Code 404; return }
         Set-PodeHeader -Name 'Cache-Control' -Value 'public, max-age=86400'
         Write-PodeFileResponse -Path $logo
     }
 
-    Add-PodeRoute -Method Get -Path '/login' -Authentication $authName -Login -ScriptBlock {
-        Write-PodeFileResponse -Path (Join-Path (Get-PodeServerPath) 'web/login.html')
+    Add-PodeRoute -Method Get -Path "$bp/login" -Authentication $authName -Login -ScriptBlock {
+        Write-PortalPage -Name 'login.html'
     }
-    Add-PodeRoute -Method Post -Path '/login'  -Authentication $authName -Login
-    Add-PodeRoute -Method Post -Path '/logout' -Authentication $authName -Logout
+    Add-PodeRoute -Method Post -Path "$bp/login"  -Authentication $authName -Login
+    Add-PodeRoute -Method Post -Path "$bp/logout" -Authentication $authName -Logout
 
     # Step 1 of sign-in (public). Body: { username, password, otp? } -> { ok, ticket } | { ok:false, next:'mfa'?, message }
-    Add-PodeRoute -Method Post -Path '/api/auth/login' -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/auth/login" -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         if (-not $body) { $body = @{} }
         try {
@@ -208,20 +229,20 @@ Start-PodeServer -Threads 8 -RootPath $root {
     }
 
     # Session timers for the idle warning (background polls do not extend the session).
-    Add-PodeRoute -Method Get -Path '/api/session' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/session" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -AllowRestricted -Action { param($u) Get-PortalSessionInfo -Sid $u.sid }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 5
     }
-    Add-PodeRoute -Method Post -Path '/api/session/keepalive' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/session/keepalive" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -AllowRestricted -Action { param($u) Get-PortalSessionInfo -Sid $u.sid }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 5
     }
-    Add-PodeRoute -Method Post -Path '/api/session/logout' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/session/logout" -Authentication $authName -ScriptBlock {
         try { $u = Get-PortalUserContext -AuthUser $WebEvent.Auth.User; if ($u.sid) { Stop-PortalSession -Sid $u.sid -Reason 'logout' -Actor $u.username } } catch { }
         Write-PodeJsonResponse -Value @{ ok = $true }
     }
     # Re-authentication for sensitive actions. Body: { password, otp? }
-    Add-PodeRoute -Method Post -Path '/api/session/reauth' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/session/reauth" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         $r = Invoke-PortalApi -WebEvent $WebEvent -AllowRestricted -Action {
             param($u)
@@ -231,13 +252,13 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 5
     }
 
-    Add-PodeRoute -Method Get -Path '/' -Authentication $authName -ScriptBlock {
-        Write-PodeFileResponse -Path (Join-Path (Get-PodeServerPath) 'web/index.html')
+    Add-PodeRoute -Method Get -Path "$bp/" -Authentication $authName -ScriptBlock {
+        Write-PortalPage -Name 'index.html'
     }
     #endregion
 
     #region API: identity & catalog ---------------------------------------------------------------------
-    Add-PodeRoute -Method Get -Path '/api/me' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/me" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -AllowRestricted -Action {
             param($u)
             $c = Get-PortalConfig
@@ -248,16 +269,17 @@ Start-PodeServer -Threads 8 -RootPath $root {
                 permissions = @(Get-PortalPermissionSet -User $u)
                 mfa         = Get-PortalMfaStatus -Username $u.username
                 session     = Get-PortalSessionInfo -Sid $sid
-                portal = [ordered]@{ name = $c.portal.name; organization = $c.portal.organization }
+                portal = [ordered]@{ name = $c.portal.name; organization = $c.portal.organization; version = (Get-PortalVersion) }
                 sites  = @(Get-PortalSite -EnabledOnly | ForEach-Object { [ordered]@{ code = $_.code; name = $_.name } })
                 teams  = @(Get-PortalTeamList | ForEach-Object { [ordered]@{ id = $_.id; name = $_.name } })
+                features = [ordered]@{ migration = [bool](Test-PortalMigrationAccess -User $u) }
             }
         }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
 
     # Self-service password change (local accounts). Body: { currentPassword, newPassword }
-    Add-PodeRoute -Method Post -Path '/api/me/password' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/me/password" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         $r = Invoke-PortalApi -WebEvent $WebEvent -AllowRestricted -Action {
             param($u)
@@ -270,7 +292,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 5
     }
     # MFA enrolment: begin -> { secret, uri } ; confirm { code } -> { recoveryCodes[] }
-    Add-PodeRoute -Method Post -Path '/api/me/mfa/begin' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/me/mfa/begin" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -AllowRestricted -Action {
             param($u)
             # Replacing an existing authenticator needs a fresh password confirmation.
@@ -279,7 +301,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 5
     }
-    Add-PodeRoute -Method Post -Path '/api/me/mfa/confirm' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/me/mfa/confirm" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         $r = Invoke-PortalApi -WebEvent $WebEvent -AllowRestricted -Action {
             param($u)
@@ -291,14 +313,14 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 5
     }
 
-    Add-PodeRoute -Method Get -Path '/api/catalog' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/catalog" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
             param($u) [ordered]@{ items = @(Get-PortalCatalogForUser -User $u) }
         }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
 
-    Add-PodeRoute -Method Get -Path '/api/catalog/:id' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/catalog/:id" -Authentication $authName -ScriptBlock {
         $id = $WebEvent.Parameters['id']
         $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
             param($u)
@@ -310,7 +332,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     }
 
     # Dynamic options for a select input. Body: { "values": { "Site": "DC1", "Workload": "App" } }
-    Add-PodeRoute -Method Post -Path '/api/catalog/:id/options/:input' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/catalog/:id/options/:input" -Authentication $authName -ScriptBlock {
         $id = $WebEvent.Parameters['id']; $inputName = $WebEvent.Parameters['input']
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         $values = if ($body -and $body['values']) { $body['values'] } else { @{} }
@@ -329,13 +351,14 @@ Start-PodeServer -Threads 8 -RootPath $root {
     #endregion
 
     #region API: requests ---------------------------------------------------------------------------------
-    Add-PodeRoute -Method Post -Path '/api/requests' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/requests" -Authentication $authName -ScriptBlock {
         $data = ConvertTo-PortalHashtable $WebEvent.Data
         if (-not $data) { $data = @{} }
         $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
             param($u)
             $item = Get-PortalCatalogItem -Id ([string]$data['itemId'])
             if (-not $item -or -not (Test-PortalItemAccess -Item $item -User $u)) { New-PortalApiError -Status 404 -Message 'Catalog item not found.' }
+            if ($item.Contains('migration') -and [string]$item.migration.step -notlike 'tool-*') { New-PortalApiError -Status 409 -Message 'This is a step of a migration wave: run it from the wave page (Migration).' }
             $authz = $null
             if (Test-PortalItemRequiresReauth -Item $item) {
                 $null = Test-PortalSessionGate -Sid $u.sid -RequireReauth
@@ -343,14 +366,48 @@ Start-PodeServer -Threads 8 -RootPath $root {
             }
             $check = Test-PortalRequestInput -Item $item -Submitted $(if ($data['inputs']) { $data['inputs'] } else { @{} })
             if (-not $check.valid) { New-PortalApiError -Status 422 -Message 'Please correct the highlighted fields.' -Fields $check.errors }
+            # copyOf: the form was opened from an earlier request ("Edit and run again"): recorded on both requests.
+            $src = $null
+            if ($data['copyOf']) {
+                $src = try { Get-PortalRequest -Id ([string]$data['copyOf']) } catch { $null }
+                if ($src) { try { Assert-PortalRequestVisible -Request $src -User $u } catch { $src = $null } }
+                if ($src -and [string]$src.itemId -ne [string]$item.id) { $src = $null }
+            }
             $req = New-PortalRequest -Item $item -Values $check.values -User $u -Authorization $authz
+            if ($src) { Set-PortalRequestResubmitLink -Source $src -New $req -User $u -Edited $true }
+            [ordered]@{ id = $req.id; status = $req.status }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
+
+    # Launch a finished request again with the same values: { } . A NEW request (approval, validation, audit as usual).
+    Add-PodeRoute -Method Post -Path "$bp/api/requests/:id/resubmit" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $src = try { Get-PortalRequest -Id $id } catch { $null }
+            if (-not $src) { New-PortalApiError -Status 404 -Message 'Request not found.' }
+            Assert-PortalRequestVisible -Request $src -User $u
+            $st = Get-PortalResubmitState -Request $src -User $u
+            if (-not $st.allowed) { New-PortalApiError -Status 409 -Message $st.reason }
+            $item = Get-PortalCatalogItem -Id ([string]$src.itemId)
+            $authz = $null
+            if (Test-PortalItemRequiresReauth -Item $item) {
+                $null = Test-PortalSessionGate -Sid $u.sid -RequireReauth
+                $authz = [ordered]@{ by = $u.username; at = (Get-PortalTimestamp); ip = [string]$u.meta.ip; reauthenticated = $true }
+            }
+            # The values are validated again against the current catalog item and inventory.
+            $check = Test-PortalRequestInput -Item $item -Submitted $(if ($src.inputs) { $src.inputs } else { @{} })
+            if (-not $check.valid) { New-PortalApiError -Status 422 -Message ('The values of ' + $src.id + ' are no longer valid: use "Edit and run again". ' + (@($check.errors.Keys | ForEach-Object { "$_ : $($check.errors[$_])" }) -join '; ')) -Fields $check.errors }
+            $req = New-PortalRequest -Item $item -Values $check.values -User $u -Authorization $authz
+            Set-PortalRequestResubmitLink -Source $src -New $req -User $u -Edited $false
             [ordered]@{ id = $req.id; status = $req.status }
         }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
 
     # scope = mine (default) | all (Approver/Admin) | approvals (pending items the user can approve)
-    Add-PodeRoute -Method Get -Path '/api/requests' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/requests" -Authentication $authName -ScriptBlock {
         $scope = if ($WebEvent.Query['scope']) { $WebEvent.Query['scope'] } else { 'mine' }
         $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
             param($u)
@@ -367,7 +424,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
 
-    Add-PodeRoute -Method Get -Path '/api/requests/:id' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/requests/:id" -Authentication $authName -ScriptBlock {
         $id = $WebEvent.Parameters['id']
         $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
             param($u)
@@ -379,7 +436,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
 
-    Add-PodeRoute -Method Get -Path '/api/requests/:id/log' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/requests/:id/log" -Authentication $authName -ScriptBlock {
         $id = $WebEvent.Parameters['id']
         $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
             param($u)
@@ -392,7 +449,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     }
 
     # Reports produced by a job (HTML / CSV). Served with a CSP that forbids scripts.
-    Add-PodeRoute -Method Get -Path '/api/requests/:id/reports/:file' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/requests/:id/reports/:file" -Authentication $authName -ScriptBlock {
         $id = $WebEvent.Parameters['id']; $file = $WebEvent.Parameters['file']
         $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
             param($u)
@@ -410,9 +467,177 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeFileResponse -Path $r.Body
     }
 
+    #region API: migration waves ----------------------------------------------------------------------------
+    # Waves and their ordered steps (Portal.Migration). Steps run as normal requests, created only through these routes.
+    Add-PodeRoute -Method Get -Path "$bp/api/migration" -Authentication $authName -ScriptBlock {
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            if (-not (Test-PortalMigrationAccess -User $u)) { New-PortalApiError -Status 403 -Message 'You do not have access to migration waves.' }
+            $set = Get-PortalMigrationSettings
+            $waves = @(Get-PortalMigrationWaveList | Where-Object { Test-PortalTeamAccess -User $u -Teams @(if ($_.Contains('teams')) { $_.teams } else { @() }) } | ForEach-Object {
+                [ordered]@{ id = $_.id; name = $_.name; status = (Get-PortalMigrationWaveStatus -Wave $_); vms = @($_.vms).Count; target = [string]$_.target.site; createdAt = $_.createdAt; updatedAt = $_.updatedAt; createdBy = $_.createdBy.username }
+            })
+            $targets = @(Get-PortalSite -EnabledOnly | Where-Object { @($set.sourceSites) -notcontains $_.code -and (-not @($set.targetSites).Count -or @($set.targetSites) -contains $_.code) } | ForEach-Object { [ordered]@{ code = $_.code; name = $_.name } })
+            [ordered]@{
+                waves = $waves
+                steps = @(Get-PortalMigrationSteps | ForEach-Object { [ordered]@{ id = $_.id; order = $_.order; phase = $_.phase; title = $_.title; summary = $_.summary; optional = [bool]$_.optional } })
+                targetSites = $targets
+                sourceSites = @($set.sourceSites)
+                maxVmsPerWave = $set.maxVmsPerWave
+                configured = [bool](@($set.sourceSites).Count -and $set.veeam.server)
+            }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
+
+    # Body: { name, vms (text: one per line), targetSite, notes }
+    Add-PodeRoute -Method Post -Path "$bp/api/migration/waves" -Authentication $authName -ScriptBlock {
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            if (-not (Test-PortalMigrationAccess -User $u)) { New-PortalApiError -Status 403 -Message 'You do not have access to migration waves.' }
+            $w = New-PortalMigrationWave -Name ([string]$body['name']) -VmList ([string]$body['vms']) -TargetSite ([string]$body['targetSite']) -Notes ([string]$body['notes']) -User $u
+            [ordered]@{ id = $w.id }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
+
+    Add-PodeRoute -Method Get -Path "$bp/api/migration/waves/:id" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $w = Get-PortalMigrationWave -Id $id
+            if (-not $w) { New-PortalApiError -Status 404 -Message 'Wave not found.' }
+            Assert-PortalMigrationWaveAccess -Wave $w -User $u
+            Get-PortalMigrationWaveView -Wave $w
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
+
+    # Body: { name, vms, targetSite, notes }  (Open waves only; a new VM list / target invalidates the preparation steps)
+    Add-PodeRoute -Method Post -Path "$bp/api/migration/waves/:id" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $w = Set-PortalMigrationWaveDefinition -Id $id -Name ([string]$body['name']) -VmList ([string]$body['vms']) -TargetSite ([string]$body['targetSite']) -Notes ([string]$body['notes']) -User $u
+            Get-PortalMigrationWaveView -Wave $w
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
+
+    Add-PodeRoute -Method Get -Path "$bp/api/migration/waves/:id/steps/:step" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']; $stepId = $WebEvent.Parameters['step']
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $w = Get-PortalMigrationWave -Id $id
+            if (-not $w) { New-PortalApiError -Status 404 -Message 'Wave not found.' }
+            Assert-PortalMigrationWaveAccess -Wave $w -User $u
+            Get-PortalMigrationStepForm -Wave $w -StepId $stepId -User $u
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
+
+    # Body: { mode: Run | Validate, inputs: { ... } }   WaveId / Site / DryRun are set by the portal.
+    Add-PodeRoute -Method Post -Path "$bp/api/migration/waves/:id/steps/:step/run" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']; $stepId = $WebEvent.Parameters['step']
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $mode = if ([string]$body['mode'] -eq 'Validate') { 'Validate' } else { 'Run' }
+            $step = Get-PortalMigrationStep -Id $stepId
+            $authz = $null
+            if ($step.item -and $mode -eq 'Run') {
+                $item = Get-PortalCatalogItem -Id $step.item
+                if ($item -and (Test-PortalItemRequiresReauth -Item $item)) {
+                    $null = Test-PortalSessionGate -Sid $u.sid -RequireReauth
+                    $authz = [ordered]@{ by = $u.username; at = (Get-PortalTimestamp); ip = [string]$u.meta.ip; reauthenticated = $true }
+                }
+            }
+            $inputs = if ($body['inputs'] -is [System.Collections.IDictionary]) { $body['inputs'] } else { @{} }
+            $req = New-PortalMigrationStepRequest -WaveId $id -StepId $stepId -Mode $mode -Inputs $inputs -User $u -Authorization $authz
+            [ordered]@{ id = $req.id; status = $req.status }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
+
+    # Body: { reason, clear }  (optional steps only)
+    Add-PodeRoute -Method Post -Path "$bp/api/migration/waves/:id/steps/:step/skip" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']; $stepId = $WebEvent.Parameters['step']
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $w = Set-PortalMigrationStepSkip -WaveId $id -StepId $stepId -Reason ([string]$body['reason']) -Clear:([bool]$body['clear']) -User $u
+            Get-PortalMigrationWaveView -Wave $w
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
+
+    # Body: { status: Completed | Cancelled, comment }
+    Add-PodeRoute -Method Post -Path "$bp/api/migration/waves/:id/close" -Authentication $authName -ScriptBlock {
+        $id = $WebEvent.Parameters['id']
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
+            param($u)
+            $status = [string]$body['status']
+            if ($status -notin 'Completed', 'Cancelled') { New-PortalApiError -Status 422 -Message 'status must be Completed or Cancelled.' }
+            $w = Set-PortalMigrationWaveStatus -Id $id -Status $status -Comment ([string]$body['comment']) -User $u
+            Get-PortalMigrationWaveView -Wave $w
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
+
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/migration" -Authentication $authName -ScriptBlock {
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
+            param($u)
+            [ordered]@{ settings = (Get-PortalMigrationSettings); sites = @(Get-PortalSite | ForEach-Object { [ordered]@{ code = $_.code; name = $_.name; enabled = [bool]$_.enabled } }) }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
+    # Body: the complete operations.migration section (missing keys take the defaults).
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/migration" -Authentication $authName -ScriptBlock {
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
+            param($u)
+            $s = if ($body['settings'] -is [System.Collections.IDictionary]) { $body['settings'] } else { $body }
+            [ordered]@{ settings = (Set-PortalMigrationSettings -Settings $s -Actor $u.username) }
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
+
+    # Veeam Backup & Replication: connection, discovery snapshot (no secrets) and the suggestions made from it.
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/migration/veeam" -Authentication $authName -ScriptBlock {
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action { param($u) Get-PortalMigrationVeeamView }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
+    # Body: { server, port?, username, password? }  The password goes to the vault (re-authentication required), then
+    # the discovery runs out-of-process and fills the repository / proxy. A failed discovery never undoes the save.
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/migration/veeam/connect" -Authentication $authName -ScriptBlock {
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
+            param($u)
+            if ($body['password']) { $null = Test-PortalSessionGate -Sid $u.sid -RequireReauth }
+            $port = 9392; if ("$($body['port'])".Trim()) { if (-not [int]::TryParse("$($body['port'])".Trim(), [ref]$port)) { $port = 0 } }
+            Connect-PortalMigrationVeeam -Server ([string]$body['server']) -Port $port -Username ([string]$body['username']) -Password ([string]$body['password']) -AcceptTlsCertificate ([bool]$body['acceptTlsCertificate']) -Actor $u.username
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/migration/veeam/discover" -Authentication $authName -ScriptBlock {
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action { param($u) Invoke-PortalMigrationVeeamDiscovery -Actor $u.username }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
+    #endregion
+
     #region API: storage scan / rescan (New datastore) ---------------------------------------------------
     # Every rescan needs a recent re-authentication; one per cluster at a time, cooldown between rescans; who / when / IP audited.
-    Add-PodeRoute -Method Get -Path '/api/storage/scan' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/storage/scan" -Authentication $authName -ScriptBlock {
         $q = $WebEvent.Query
         $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
             param($u)
@@ -426,7 +651,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     }
 
     # Body: { itemId, site, cluster }
-    Add-PodeRoute -Method Post -Path '/api/storage/rescan' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/storage/rescan" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         if (-not $body) { $body = @{} }
         $r = Invoke-PortalApi -WebEvent $WebEvent -RequireReauth -Action {
@@ -444,7 +669,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     #endregion
 
     #region API: admin data files (software repository, baselines, backup policies) ----------------------
-    Add-PodeRoute -Method Get -Path '/api/admin/datafiles' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/datafiles" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'catalog.manage' -Action {
             param($u) [ordered]@{ files = @(Get-PortalDataFileList) }
         }
@@ -452,7 +677,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     }
 
     # Body: { json: "<file content>", validateOnly?: bool }
-    Add-PodeRoute -Method Post -Path '/api/admin/datafiles/:name' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/datafiles/:name" -Authentication $authName -ScriptBlock {
         $name = $WebEvent.Parameters['name']
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         if (-not $body) { $body = @{} }
@@ -478,7 +703,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     #endregion
 
     foreach ($action in 'approve', 'reject', 'cancel') {
-        Add-PodeRoute -Method Post -Path "/api/requests/:id/$action" -Authentication $authName -ArgumentList $action -ScriptBlock {
+        Add-PodeRoute -Method Post -Path "$bp/api/requests/:id/$action" -Authentication $authName -ArgumentList $action -ScriptBlock {
             param($action)
             $id = $WebEvent.Parameters['id']
             $body = ConvertTo-PortalHashtable $WebEvent.Data
@@ -511,7 +736,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     #endregion
 
     #region API: administration ----------------------------------------------------------------------------
-    Add-PodeRoute -Method Get -Path '/api/admin/catalog' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/catalog" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'catalog.manage' -Action {
             param($u)
             $cat = Get-PortalCatalog
@@ -527,14 +752,14 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
 
-    Add-PodeRoute -Method Get -Path '/api/admin/inventory' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/inventory" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
             param($u) [ordered]@{ sites = @(Get-PortalInventoryStatus) }
         }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
 
-    Add-PodeRoute -Method Post -Path '/api/admin/inventory/refresh' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/inventory/refresh" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         $site = if ($body) { [string]$body['site'] } else { '' }
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
@@ -543,7 +768,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 10
     }
 
-    Add-PodeRoute -Method Get -Path '/api/admin/audit' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/audit" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'audit.read' -Action {
             param($u)
             $path = Get-PortalPath -Name Audit
@@ -554,8 +779,38 @@ Start-PodeServer -Threads 8 -RootPath $root {
     }
     #endregion
 
+    #region API: administration - portal service (restart / stop) ------------------------------------------
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/portal" -Authentication $authName -ScriptBlock {
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'portal.manage' -Action { param($u) Get-PortalServiceInfo }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 10
+    }
+    # Body: { mode: Generate | Root | Custom, basePath }. Re-authentication required; applied at the next restart.
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/portal/url" -Authentication $authName -ScriptBlock {
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'portal.manage' -RequireReauth -Action {
+            param($u)
+            $mode = [string]$body['mode']; if ($mode -notin 'Generate', 'Root', 'Custom') { New-PortalApiError -Status 422 -Message 'mode must be Generate, Root or Custom.' }
+            Set-PortalServiceBasePath -Mode $mode -BasePath ([string]$body['basePath']) -Actor $u.username
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 10
+    }
+    # Body: { force }. Re-authentication required; the server closes about 2 seconds after the answer.
+    foreach ($svcAction in 'Restart', 'Stop') {
+        Add-PodeRoute -Method Post -Path "$bp/api/admin/portal/$($svcAction.ToLowerInvariant())" -Authentication $authName -ArgumentList $svcAction -ScriptBlock {
+            param($action)
+            $body = ConvertTo-PortalHashtable $WebEvent.Data
+            if (-not $body) { $body = @{} }
+            $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'portal.manage' -RequireReauth -Action {
+                param($u) Request-PortalServiceAction -Action $action -Actor $u.username -Ip ([string]$u.meta.ip) -Force:([bool]$body['force'])
+            }
+            Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 10
+        }
+    }
+    #endregion
+
     #region API: administration - vCenter connections ------------------------------------------------------
-    Add-PodeRoute -Method Get -Path '/api/admin/sites' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/sites" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
             param($u)
             $cat = (Get-PortalConfig)['catalog']
@@ -564,9 +819,9 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
 
-    # Body: { code?, new?, name, vcenter, enabled, invalidCertificateAction, workloadClusters:{App,DB}, vmFolder, dnsDomain, dnsServers[], catalogValues:{key:value}, username?, password?,
+    # Body: { code?, new?, name, vcenter, enabled, invalidCertificateAction, workloadClusters:{App,DB}, allowedClusters[]?, portgroupFilter?, minDatastoreFreePercent?, vmFolder, dnsDomain, dnsServers[], catalogValues:{key:value}, username?, password?,
     #         aria:{ enabled, endpoint, authSource, invalidCertificateAction, useSystemProxy, objectUrlTemplate, reports:[{id,name,subject[]}] }, ariaUsername?, ariaPassword? }
-    Add-PodeRoute -Method Post -Path '/api/admin/sites' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/sites" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         if (-not $body) { $body = @{} }
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
@@ -587,7 +842,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
 
-    Add-PodeRoute -Method Post -Path '/api/admin/sites/:code/aria/test' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/sites/:code/aria/test" -Authentication $authName -ScriptBlock {
         $code = $WebEvent.Parameters['code']
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
             param($u)
@@ -596,7 +851,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
 
-    Add-PodeRoute -Method Post -Path '/api/admin/sites/:code/test' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/sites/:code/test" -Authentication $authName -ScriptBlock {
         $code = $WebEvent.Parameters['code']
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
             param($u)
@@ -606,16 +861,77 @@ Start-PodeServer -Threads 8 -RootPath $root {
         }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
+
+    # Connect a vCenter (address + account only): creates the site, stores the credential in the vault, discovers and fills it.
+    # Body: { address, username, password, code?, name? }. Re-authentication required (credential).
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/sites/discover" -Authentication $authName -ScriptBlock {
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -RequireReauth -Action {
+            param($u)
+            if (-not $body['address'] -or -not $body['username'] -or -not $body['password']) { New-PortalApiError -Status 422 -Message 'Enter the vCenter address, the account and its password.' }
+            try { $res = Connect-PortalVCenter -Address ([string]$body['address']) -Username ([string]$body['username']) -Password ([string]$body['password']) -Code ([string]$body['code']) -Name ([string]$body['name']) -Actor $u.username }
+            catch { New-PortalApiError -Status 422 -Message $_.Exception.Message }
+            if ($res.ok) { $res['inventoryStarted'] = @(Start-PortalInventoryRefresh -Site $res.code -Actor $u.username).Count -gt 0 }
+            $res['sites'] = @(Get-PortalSiteView)
+            $res
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
+
+    # Re-discover: { username?, password?, overwrite?: ['defaults.vmFolder', ...] }. Fills only fields that are empty or still at
+    # their discovered value; manual edits are reported (action 'kept') unless listed in overwrite.
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/sites/:code/discover" -Authentication $authName -ScriptBlock {
+        $code = $WebEvent.Parameters['code']
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
+            param($u)
+            if ($body['password']) { $null = Test-PortalSessionGate -Sid $u.sid -RequireReauth }
+            try {
+                # A pre-declared site that was never connected (address in the configuration, e.g. an edition): the
+                # account is all that is needed; the first successful discovery enables it.
+                $known = Get-PortalSite -Code $code
+                $first = $known -and -not $known.enabled -and -not ($known.Contains('discovery') -and $known.discovery)
+                if ($body['username'] -and $body['password']) { Set-PortalSiteCredential -Code $code -Username ([string]$body['username']) -Password ([string]$body['password']) -Actor $u.username }
+                $res = Invoke-PortalSiteDiscovery -Code $code -Actor $u.username -Initial:$first -Enable:$first -Overwrite @(@($body['overwrite']) | Where-Object { $_ } | ForEach-Object { [string]$_ })
+            }
+            catch { New-PortalApiError -Status 422 -Message $_.Exception.Message }
+            if ($res.ok) { $res['inventoryStarted'] = @(Start-PortalInventoryRefresh -Site $res.code -Actor $u.username).Count -gt 0 }
+            $res['sites'] = @(Get-PortalSiteView)
+            $res
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
+
+    # Aria Operations (endpoint + account only): { endpoint?, username?, password?, overwrite?[] }. Re-authentication when a password is sent.
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/sites/:code/aria/discover" -Authentication $authName -ScriptBlock {
+        $code = $WebEvent.Parameters['code']
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        if (-not $body) { $body = @{} }
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
+            param($u)
+            if ($body['password']) { $null = Test-PortalSessionGate -Sid $u.sid -RequireReauth }
+            try {
+                $res = Invoke-PortalSiteAriaDiscovery -Code $code -Actor $u.username -Endpoint ([string]$body['endpoint']) -Username ([string]$body['username']) -Password ([string]$body['password']) `
+                    -Overwrite @(@($body['overwrite']) | Where-Object { $_ } | ForEach-Object { [string]$_ })
+            }
+            catch { New-PortalApiError -Status 422 -Message $_.Exception.Message }
+            $res['sites'] = @(Get-PortalSiteView)
+            $res
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
+    }
     #endregion
 
     #region API: administration - cloud connections (AWS VPC / Azure VNet) ------------------------------------
-    Add-PodeRoute -Method Get -Path '/api/admin/clouds' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/clouds" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action { param($u) [ordered]@{ clouds = @(Get-PortalCloudView) } }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
 
     # Body: { provider: "aws"|"azure", settings: {...}, secret?: "..." }
-    Add-PodeRoute -Method Post -Path '/api/admin/clouds' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/clouds" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         if (-not $body) { $body = @{} }
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
@@ -629,7 +945,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
 
-    Add-PodeRoute -Method Post -Path '/api/admin/clouds/:provider/test' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/clouds/:provider/test" -Authentication $authName -ScriptBlock {
         $provider = $WebEvent.Parameters['provider']
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'connections.manage' -Action {
             param($u)
@@ -640,7 +956,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     #endregion
 
     #region API: administration - customization (branding, teams, role mapping, VM notes, policies) ---------
-    Add-PodeRoute -Method Get -Path '/api/admin/settings' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/settings" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
             param($u)
             if (-not ((Test-PortalPermission -User $u -Permission 'catalog.manage') -or (Test-PortalPermission -User $u -Permission 'security.manage'))) {
@@ -650,7 +966,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
-    Add-PodeRoute -Method Post -Path '/api/admin/settings' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/settings" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         if (-not $body) { $body = @{} }
         $r = Invoke-PortalApi -WebEvent $WebEvent -Action {
@@ -666,7 +982,17 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
     # Body: { dataUrl: "data:image/png;base64,..." }  (empty = remove logo)
-    Add-PodeRoute -Method Post -Path '/api/admin/settings/logo' -Authentication $authName -ScriptBlock {
+    # Body: { dataUrl: "data:image/png;base64,..." | "data:image/x-icon;base64,..." }  (empty = default icon)
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/settings/favicon" -Authentication $authName -ScriptBlock {
+        $body = ConvertTo-PortalHashtable $WebEvent.Data
+        $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'catalog.manage' -Action {
+            param($u)
+            try { Set-PortalBrandFavicon -DataUrl ([string]$body['dataUrl']) -Actor $u.username } catch { New-PortalApiError -Status 422 -Message $_.Exception.Message }
+            Get-PortalBranding
+        }
+        Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 5
+    }
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/settings/logo" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'catalog.manage' -Action {
             param($u)
@@ -678,7 +1004,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     #endregion
 
     #region API: administration - local users ---------------------------------------------------------------
-    Add-PodeRoute -Method Get -Path '/api/admin/users' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/users" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'security.manage' -Action {
             param($u)
             $list = @(Get-PortalLocalUserList | ForEach-Object { $_['mfaEnrolled'] = (Get-PortalMfaStatus -Username "LOCAL\$($_.username)").enrolled; $_ })
@@ -688,7 +1014,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     }
 
     # Body: { username, displayName, email, roles[], enabled, password?, new? }
-    Add-PodeRoute -Method Post -Path '/api/admin/users' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/users" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         if (-not $body) { $body = @{} }
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'security.manage' -RequireReauth -Action {
@@ -712,7 +1038,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 10
     }
 
-    Add-PodeRoute -Method Delete -Path '/api/admin/users/:username' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Delete -Path "$bp/api/admin/users/:username" -Authentication $authName -ScriptBlock {
         $name = $WebEvent.Parameters['username']
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'security.manage' -Action {
             param($u)
@@ -726,7 +1052,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     #endregion
 
     #region API: administration - identity providers (AD / OpenLDAP) --------------------------------------------
-    Add-PodeRoute -Method Get -Path '/api/admin/identity' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/identity" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'security.manage' -Action {
             param($u)
             $auth = (Get-PortalConfig).auth
@@ -741,7 +1067,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
     # Body: { provider: {...}, mode: "create" | "update" }
-    Add-PodeRoute -Method Post -Path '/api/admin/identity' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/identity" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         if (-not $body) { $body = @{} }
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'security.manage' -RequireReauth -Action {
@@ -753,7 +1079,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 10
     }
-    Add-PodeRoute -Method Delete -Path '/api/admin/identity/:id' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Delete -Path "$bp/api/admin/identity/:id" -Authentication $authName -ScriptBlock {
         $id = $WebEvent.Parameters['id']
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'security.manage' -RequireReauth -Action {
             param($u) Remove-PortalIdentityProvider -Id $id -Actor $u.username; [ordered]@{ deleted = $id }
@@ -761,7 +1087,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 5
     }
     # Body: { lookupUser? }
-    Add-PodeRoute -Method Post -Path '/api/admin/identity/:id/test' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/identity/:id/test" -Authentication $authName -ScriptBlock {
         $id = $WebEvent.Parameters['id']; $body = ConvertTo-PortalHashtable $WebEvent.Data
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'security.manage' -Action {
             param($u)
@@ -770,7 +1096,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 10
     }
     # Sign-in simulation (no session is created): which roles / teams would this account get? Body: { username, password }
-    Add-PodeRoute -Method Post -Path '/api/admin/identity/simulate' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/identity/simulate" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'security.manage' -Action {
             param($u)
@@ -789,7 +1115,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 10
     }
     # Body: { defaultProvider?, localUsersEnabled? }
-    Add-PodeRoute -Method Post -Path '/api/admin/identity/options' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/identity/options" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'security.manage' -RequireReauth -Action {
             param($u)
@@ -809,7 +1135,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     #endregion
 
     #region API: administration - security (policy, sessions, lockouts, MFA reset) --------------------------------
-    Add-PodeRoute -Method Get -Path '/api/admin/security' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/security" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'security.manage' -Action {
             param($u)
             $audit = Get-PortalPath -Name Audit
@@ -826,7 +1152,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 10
     }
-    Add-PodeRoute -Method Post -Path '/api/admin/security/policy' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/security/policy" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'security.manage' -RequireReauth -Action {
             param($u)
@@ -836,7 +1162,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 10
     }
     # Body: { id? (short session id), username? }
-    Add-PodeRoute -Method Post -Path '/api/admin/security/sessions/revoke' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/security/sessions/revoke" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'security.manage' -Action {
             param($u)
@@ -846,7 +1172,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 10
     }
-    Add-PodeRoute -Method Post -Path '/api/admin/security/lockouts/clear' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/security/lockouts/clear" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'security.manage' -Action {
             param($u)
@@ -856,7 +1182,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 10
     }
     # Body: { username }  (DOMAIN\user or LOCAL\user)
-    Add-PodeRoute -Method Post -Path '/api/admin/security/mfa/reset' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/security/mfa/reset" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'security.manage' -RequireReauth -Action {
             param($u)
@@ -871,7 +1197,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     #endregion
 
     #region API: administration - credential vault ----------------------------------------------------------------
-    Add-PodeRoute -Method Get -Path '/api/admin/vault' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/vault" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'vault.manage' -Action {
             param($u)
             [ordered]@{
@@ -884,7 +1210,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 10
     }
     # Body: { mode: create|update, id, name, type, description, username, target, secret?, passphrase?, fields{}, scope{system,teams[],items[]}, tags[], expiresAt }
-    Add-PodeRoute -Method Post -Path '/api/admin/vault' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/vault" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         if (-not $body) { $body = @{} }
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'vault.manage' -RequireReauth -Action {
@@ -901,7 +1227,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         }
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 10
     }
-    Add-PodeRoute -Method Delete -Path '/api/admin/vault/:id' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Delete -Path "$bp/api/admin/vault/:id" -Authentication $authName -ScriptBlock {
         $id = $WebEvent.Parameters['id']
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'vault.manage' -RequireReauth -Action {
             param($u)
@@ -913,7 +1239,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     #endregion
 
     #region API: administration - catalog editor ------------------------------------------------------------
-    Add-PodeRoute -Method Get -Path '/api/admin/catalog/:id' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/catalog/:id" -Authentication $authName -ScriptBlock {
         $id = $WebEvent.Parameters['id']
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'catalog.manage' -Action {
             param($u)
@@ -925,7 +1251,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     }
 
     # Body: { item: {...}, mode: "create" | "update" | "validate" }
-    Add-PodeRoute -Method Post -Path '/api/admin/catalog' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/catalog" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         if (-not $body) { $body = @{} }
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'catalog.manage' -Action {
@@ -940,7 +1266,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 20
     }
 
-    Add-PodeRoute -Method Delete -Path '/api/admin/catalog/:id' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Delete -Path "$bp/api/admin/catalog/:id" -Authentication $authName -ScriptBlock {
         $id = $WebEvent.Parameters['id']
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'catalog.manage' -Action {
             param($u)
@@ -950,7 +1276,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
         Write-PodeJsonResponse -Value $r.Body -StatusCode $r.Status -Depth 5
     }
 
-    Add-PodeRoute -Method Get -Path '/api/admin/handlers' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Get -Path "$bp/api/admin/handlers" -Authentication $authName -ScriptBlock {
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'catalog.manage' -Action {
             param($u) [ordered]@{ handlers = @(Get-PortalHandlerList); roots = @(Get-PortalHandlerRoot) }
         }
@@ -958,7 +1284,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     }
 
     # Body: { handler } -> parameters declared by the script (used to pre-build inputs)
-    Add-PodeRoute -Method Post -Path '/api/admin/handlers/inspect' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/handlers/inspect" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'catalog.manage' -Action {
             param($u)
@@ -972,7 +1298,7 @@ Start-PodeServer -Threads 8 -RootPath $root {
     }
 
     # Body: { handler, parameters[], requiresVCenter } -> creates a skeleton script
-    Add-PodeRoute -Method Post -Path '/api/admin/handlers/stub' -Authentication $authName -ScriptBlock {
+    Add-PodeRoute -Method Post -Path "$bp/api/admin/handlers/stub" -Authentication $authName -ScriptBlock {
         $body = ConvertTo-PortalHashtable $WebEvent.Data
         $r = Invoke-PortalApi -WebEvent $WebEvent -Permission 'catalog.manage' -Action {
             param($u)
@@ -994,6 +1320,10 @@ Start-PodeServer -Threads 8 -RootPath $root {
     Add-PodeTimer -Name 'InventoryRefresh' -Interval ([int]$cfg.inventory.refreshIntervalMinutes * 60) -ScriptBlock {
         try { $null = Start-PortalInventoryRefresh } catch { Write-PortalLog -Level ERROR -Message "Inventory timer: $($_.Exception.Message)" }
     }
+    # Admin > Portal > Restart / Stop: close the server once the request has been answered.
+    Add-PodeTimer -Name 'ServiceAction' -Interval 2 -ScriptBlock {
+        if (Test-Path -LiteralPath (Get-PortalServiceActionPath)) { Write-PortalLog -Message 'Closing the server (Admin > Portal).'; Close-PodeServer }
+    }
     Add-PodeTimer -Name 'InventoryWarmup' -Interval 20 -Limit 1 -ScriptBlock {
         try { $null = Start-PortalInventoryRefresh } catch { Write-PortalLog -Level ERROR -Message "Inventory warm-up: $($_.Exception.Message)" }
     }
@@ -1001,3 +1331,17 @@ Start-PodeServer -Threads 8 -RootPath $root {
 
     Write-PortalLog -Message "Portal started on port $($cfg.portal.port) (catalog: $(@((Get-PortalCatalog).items).Count) items)."
 }
+
+# --- Admin > Portal: restart / stop -------------------------------------------------------------------------
+$svcAction = Complete-PortalServiceAction
+if ($svcAction -eq 'Restart') {
+    $again = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+    if ($Http) { $again += '-Http' }
+    if ($ShowErrors) { $again += '-ShowErrors' }
+    switch (Get-PortalServiceMode) {
+        'systemd'       { Write-Host 'Restart requested: systemd starts the portal again.'; exit 75 }
+        'ScheduledTask' { Start-PortalRestartHelper -ScriptPath $PSCommandPath -Arguments @($(if ($Http) { '-Http' }), '-Supervisor', 'ScheduledTask' | Where-Object { $_ }); exit 0 }
+        default         { Write-Host 'Restarting the portal...' -ForegroundColor Yellow; & (Get-Process -Id $PID).Path @again; exit $LASTEXITCODE }
+    }
+}
+if ($svcAction -eq 'Stop') { Write-Host 'Portal stopped from Admin > Portal.'; exit 0 }

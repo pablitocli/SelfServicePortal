@@ -1,0 +1,84 @@
+{
+  "$schema": "../schema/catalog-item.schema.json",
+  "id": "migration-local-admin-sweep",
+  "version": "1.0.0",
+  "enabled": true,
+  "name": "Migration: break-glass account sweep",
+  "category": "Migration",
+  "icon": "security",
+  "summary": "Finds (and optionally removes) migration break-glass accounts left on the Windows VMs of a site.",
+  "description": "Independent of the waves. Reads the powered-on Windows VMs of a site (or one cluster) through VMware Tools and lists where the account exists, whether the portal created it, and the domain. Remove deletes only accounts the portal created on domain members that are not domain controllers.",
+  "owner": "Infrastructure Operations",
+  "tags": [
+    "Migration",
+    "Clean-up",
+    "Windows"
+  ],
+  "estimatedDuration": "5-60 min",
+  "access": {
+    "roles": [
+      "Requester",
+      "Approver",
+      "Admin"
+    ],
+    "teams": [
+      "@datacenter"
+    ]
+  },
+  "approval": {
+    "required": false
+  },
+  "migration": {
+    "step": "tool-local-admin-sweep"
+  },
+  "execution": {
+    "handler": "Invoke-MigrationLocalAdminSweep.ps1",
+    "requiresVCenter": true,
+    "siteInput": "Site",
+    "timeoutMinutes": 240,
+    "fixedParameters": {}
+  },
+  "inputs": [
+    {
+      "name": "Site",
+      "label": "Site",
+      "type": "select",
+      "required": true,
+      "group": "Scope",
+      "source": {
+        "type": "sites"
+      }
+    },
+    {
+      "name": "Cluster",
+      "label": "Cluster (optional)",
+      "type": "select",
+      "required": false,
+      "group": "Scope",
+      "source": {
+        "type": "clusters",
+        "dependsOn": [
+          "Site"
+        ]
+      }
+    },
+    {
+      "name": "Action",
+      "label": "Action",
+      "type": "select",
+      "required": true,
+      "default": "Scan",
+      "group": "Action",
+      "options": [
+        {
+          "value": "Scan",
+          "label": "Scan only"
+        },
+        {
+          "value": "RemoveOwned",
+          "label": "Remove the accounts the portal created"
+        }
+      ]
+    }
+  ]
+}

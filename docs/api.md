@@ -23,6 +23,7 @@ See [security.md](security.md) for the session, MFA and re-authentication model.
    - [Security](#security)
    - [Vault](#vault)
    - [Audit](#audit)
+9. [Migration waves](#9-migration-waves)
 
 ---
 
@@ -108,6 +109,7 @@ Legend: **P** = public, **S** = signed-in (any role), **S\*** = signed-in and *r
 | POST | `/api/requests/:id/approve` | S (approver rules) | (R) request snapshot `requireReauth` |
 | POST | `/api/requests/:id/reject` | S (approver rules) | |
 | POST | `/api/requests/:id/cancel` | S (requester or Admin) | |
+| POST | `/api/requests/:id/resubmit` | S (requester or Admin, finished request) | (R) item `security.requireReauth` |
 | GET | `/api/admin/catalog` | `catalog.manage` | |
 | GET | `/api/admin/catalog/:id` | `catalog.manage` | |
 | POST | `/api/admin/catalog` | `catalog.manage` | |
@@ -120,6 +122,9 @@ Legend: **P** = public, **S** = signed-in (any role), **S\*** = signed-in and *r
 | GET | `/api/admin/sites` | `connections.manage` | |
 | POST | `/api/admin/sites` | `connections.manage` | |
 | POST | `/api/admin/sites/:code/test` | `connections.manage` | |
+| POST | `/api/admin/sites/discover` | `connections.manage` + re-authentication | Connect a vCenter: address + account only; creates (or takes over a never-connected) site, stores the credential in the vault, discovers and fills it. |
+| POST | `/api/admin/sites/:code/discover` | `connections.manage` (re-authentication when a password is sent) | Re-discover a site; manual edits are kept and reported. |
+| POST | `/api/admin/sites/:code/aria/discover` | `connections.manage` (re-authentication when a password is sent) | Aria Operations from endpoint + account: version, auth source, TLS policy, report definitions; enables Aria. |
 | POST | `/api/admin/sites/:code/aria/test` | `connections.manage` | Tests the Aria Operations connection of the site (out-of-process, service identity) and syncs its report definitions into `data/inventory/<SITE>.aria.json`. `POST /api/admin/sites` also accepts `aria { enabled, endpoint, authSource, invalidCertificateAction, useSystemProxy, objectUrlTemplate, reports[] }`, `ariaUsername` and `ariaPassword` (re-authentication required). |
 | GET | `/api/admin/clouds` | `connections.manage` | |
 | POST | `/api/admin/clouds` | `connections.manage` | |
@@ -145,6 +150,17 @@ Legend: **P** = public, **S** = signed-in (any role), **S\*** = signed-in and *r
 | POST | `/api/admin/vault` | `vault.manage` | R |
 | DELETE | `/api/admin/vault/:id` | `vault.manage` | R |
 | GET | `/api/admin/audit` | `audit.read` | |
+| GET | `/api/migration` | S (migration access) | |
+| POST | `/api/migration/waves` | S (migration access) | |
+| GET / POST | `/api/migration/waves/:id` | S (migration access, wave teams) | |
+| GET | `/api/migration/waves/:id/steps/:step` | S (migration access, wave teams) | |
+| POST | `/api/migration/waves/:id/steps/:step/run` | S (migration access, wave teams) | (R) item `security.requireReauth`, Run mode |
+| POST | `/api/migration/waves/:id/steps/:step/skip` | S (migration access, wave teams) | |
+| POST | `/api/migration/waves/:id/close` | S (migration access, wave teams) | |
+| GET / POST | `/api/admin/migration` | `connections.manage` | |
+| GET | `/api/admin/migration/veeam` | `connections.manage` | |
+| POST | `/api/admin/migration/veeam/connect` | `connections.manage` | (R) when a password is given |
+| POST | `/api/admin/migration/veeam/discover` | `connections.manage` | |
 
 ## 4. Pages and sign-in
 
@@ -330,9 +346,12 @@ S + **re-auth**. Request: `{ "itemId": "datastore-create", "site": "DC1", "clust
 
 | Route | Body | Response |
 |---|---|---|
-| `GET /api/admin/sites` | | `{ sites: [{code, name, enabled, vcenter, invalidCertificateAction, credential{type, configured, username, vaultId, updatedAt, vault, secret}, workloadClusters, vmFolder, dnsDomain, dnsServers, lastTest}] }`. `credential.secret` is the *name* of a SecretManagement secret, not a value. |
-| `POST /api/admin/sites` | `{ code, new?, name?, vcenter?, enabled?, invalidCertificateAction?, workloadClusters?{App,DB}, vmFolder?, dnsDomain?, dnsServers?[], username?, password? }` | `{ saved: true, sites }`. With `username` and `password`, the credential is stored in the vault as `vcenter-<code>` (system scope). `422` on validation errors. |
+| `GET /api/admin/sites` | | `{ sites: [{code, name, enabled, vcenter, invalidCertificateAction, credential{type, configured, username, vaultId, updatedAt, vault, secret}, workloadClusters, allowedClusters, portgroupFilter, minDatastoreFreePercent, vmFolder, dnsDomain, dnsServers, lastTest, aria, discovery{vcenterAt, ariaAt, fields[], last}}] }` (`discovery.fields` = settings still at their discovered value, `discovery.last` = summary of the last vCenter discovery). `credential.secret` is the *name* of a SecretManagement secret, not a value. |
+| `POST /api/admin/sites` | `{ code, new?, name?, vcenter?, enabled?, invalidCertificateAction?, workloadClusters?{App,DB}, allowedClusters?[], portgroupFilter?, minDatastoreFreePercent?, vmFolder?, dnsDomain?, dnsServers?[], username?, password? }` | `{ saved: true, sites }`. With `username` and `password`, the credential is stored in the vault as `vcenter-<code>` (system scope). `422` on validation errors. |
 | `POST /api/admin/sites/:code/test` | | Result of `automation/Test-VCenterConnection.ps1` (`{ok, testedAt, durationMs, ...}` or `{ok:false, error}`). On success, an inventory refresh of the site starts. |
+| `POST /api/admin/sites/discover` | `{ address, username, password, code?, name? }` | `{ ok, code, name, vcenter, enabled, created, adopted, rolledBack, inventoryStarted, summary, changes[], notes[], warnings[], error, sites }`. `summary` = `{ vcenter, version, user, certificateTrusted, datacenters[], clusters[{name, hosts, ha, drs}], hostVersions[], ntpServers[], counts{hosts, datastores, datastoreClusters, distributedPortgroups, standardPortgroups, vmFolders, templates, customizationSpecs, contentLibraries}, templates[], warnings[] }`; `changes[]` = `{ field, label, current, discovered, action }` with `action` = `filled`, `updated`, `unchanged`, `notFound`, `kept` (manual value not overwritten) or `overwritten`. The code is proposed from the host name when omitted, the name defaults to the datacenter. A failed discovery returns `ok:false` and removes the site and the credential again (`rolledBack:true`). `422`: invalid address / code, vCenter or code already connected. Runs `automation/Invoke-VCenterDiscovery.ps1` out-of-process (service identity, 180 s). Audited as `site.create`, `site.credential`, `site.discover`, `site.connect`. |
+| `POST /api/admin/sites/:code/discover` | `{ username?, password?, overwrite?: ["defaults.vmFolder", ...] }` | Same shape as above. Fills only settings that are empty, a `TBD-` placeholder, the creation default or still at their previously discovered value; other values are reported as `kept` unless their path is listed in `overwrite`. `username` + `password` replace the stored credential first. Audited as `site.discover`. |
+| `POST /api/admin/sites/:code/aria/discover` | `{ endpoint?, username?, password?, overwrite?: ["aria.authSource", "aria.invalidCertificateAction", "aria.reports"] }` | `{ ok, code, endpoint, version, user, certificateTrusted, authSources[{name, type}], authSource, authSourceReason, virtualMachines, reportDefinitions (count), proposedReports[], enabled, changes[], warnings[], error, sites }`. Endpoint and account are stored first (account in the vault as `aria-<code>`); runs `automation/Invoke-AriaDiscovery.ps1` out-of-process (120 s), which also writes `data/inventory/<SITE>.aria.json`. On success Aria is enabled for the site. Audited as `site.aria.discover`. |
 | `GET /api/admin/inventory` | | `{ sites: [{site, vcenter, enabled, collectedAt, ageMinutes, stale, running, lastState, lastError, counts{clusters, datastores, portgroups, templates, folders, vms}}] }` |
 | `POST /api/admin/inventory/refresh` | `{ site? }` | `{ started: ["DC1", ...] }`. Sites that are already refreshing are skipped. |
 
@@ -398,3 +417,36 @@ Entry view: `{id, name, type, description, username, target, fields, scope, tags
 | Route | Response |
 |---|---|
 | `GET /api/admin/audit` | `{ entries: [{ts, actor, action, target, details}] }`: the last 200 lines of `logs/audit.jsonl`, newest first |
+
+## 9. Migration waves
+
+Migration access = the section is enabled (`operations.migration.enabled`) and the caller can open the item `migration-preflight`. A wave is visible to the members of the teams of its creator (Admins see all). See [migration.md](migration.md).
+
+| Route | Body | Response |
+|---|---|---|
+| `GET /api/migration` | - | `{ waves[], steps[], targetSites[], sourceSites[], maxVmsPerWave, configured }` |
+| `POST /api/migration/waves` | `{ name, vms, targetSite, notes }` (`vms`: one name per line, `,` `;` separators, `#` comments) | `{ id }`; `422` with `fields` (`name`, `vms`, `targetSite`, `notes`) |
+| `GET /api/migration/waves/:id` | - | Wave view: `status` (Open, CutOver, Completed, Cancelled, RolledBack), `steps[]` (`state` done / warn / failed / active / ready / validated / skipped, `canRun`, `reason`, `runs[]`, `facts`), `vmTable[]`, `history[]` |
+| `POST /api/migration/waves/:id` | `{ name, vms, targetSite, notes }` | Wave view. `409` once the cut-over started or while a step runs. A new VM list / target re-opens the preparation steps. |
+| `GET /api/migration/waves/:id/steps/:step` | - | `{ item, presets, fixed: { WaveId, Site } }` |
+| `POST /api/migration/waves/:id/steps/:step/run` | `{ mode: "Run" \| "Validate", inputs }` | `{ id, status }` of the new request. `409` with the reason when the step is locked. `WaveId`, `Site` and `DryRun` are set by the portal. |
+| `POST /api/migration/waves/:id/steps/:step/skip` | `{ reason, clear }` | Wave view (optional steps only) |
+| `POST /api/migration/waves/:id/close` | `{ status: "Completed" \| "Cancelled", comment }` | Wave view |
+| `GET /api/admin/migration` | - | `{ settings, sites[] }` |
+| `POST /api/admin/migration` | `{ settings }` (missing keys take the defaults) | `{ settings }`; `422` with `fields.errors[]` |
+| `GET /api/admin/migration/veeam` | - | Veeam view: `connection { server, port, useCurrentUser }`, `credential { id, exists, username, updatedAt }` (never the secret), `platform { windows }`, `discovery` (the snapshot, or `null`), `suggestions` (`repository`, `proxyName`, `targetServerName`, `sites`, `warnings[]`; `null` without a good discovery) |
+| `POST /api/admin/migration/veeam/connect` | `{ server, port?, username, password? }` | Veeam view + `autofill[]` (settings changed by this run). Saves the server / port, stores the password in the vault entry `credentials.veeam` (re-authentication required), then runs the discovery. `422` with `fields` (`server`, `port`, `username`, `password`). Without `password` the stored account is kept (same user only). |
+| `POST /api/admin/migration/veeam/discover` | - | Veeam view + `autofill[]`. `409` when no server is connected. |
+
+**Veeam connect / discover flow.** `connect` stores the connection and the credential, then runs
+`automation/Invoke-VeeamDiscovery.ps1` out-of-process (service identity, 150 s timeout; the request waits for it). The
+discovery reads the VBR version, license, repositories (free space, scale-out), VMware proxies, managed vCenters / ESXi
+hosts and backup jobs, and writes `data/migration/veeam-discovery.json` (no secrets). It then fills
+`veeam.jobProfile.repository` and `proxyName` (kept while still valid in Veeam). Sites and the restore host name are only
+suggested (see [migration.md](migration.md#connect-veeam-backup--replication-discovery)). `discovery.ok = false` with
+`supported = false` means the portal server is not Windows: the connection is saved and nothing is discovered. A failed
+attempt after a good discovery keeps the good snapshot and adds `discovery.lastAttempt { at, ok, supported, error }`.
+Audit actions: `migration.veeam.connect`, `migration.veeam.credential`, `migration.veeam.discover` (plus `vault.save`
+and `migration.settings`).
+
+`POST /api/requests` answers `409` for a wave step (`migration.step` not starting with `tool-`).

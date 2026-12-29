@@ -13,7 +13,7 @@
   if (reason && reasons[reason]) show('info', reasons[reason]);
   else if (new URLSearchParams(location.search).has('error')) show('err', 'Sign-in expired before it completed. Please try again.');
 
-  fetch('/api/branding').then((r) => r.ok ? r.json() : null).then((b) => { if (b) window.applyBranding(b); }).catch(() => {});
+  fetch('api/branding').then((r) => r.ok ? r.json() : null).then((b) => { if (b) window.applyBranding(b); }).catch(() => {});
 
   let busy = false;
   $('loginForm').addEventListener('submit', async (ev) => {
@@ -23,7 +23,7 @@
     if (!body.username || !body.password) return show('err', 'Enter your username and password.');
     busy = true; $('submitBtn').disabled = true; show('err', ''); show('info', '');
     try {
-      const res = await fetch('/api/auth/login', {
+      const res = await fetch('api/auth/login', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Portal-Request': '1' },
         body: JSON.stringify(body)

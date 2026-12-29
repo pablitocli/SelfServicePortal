@@ -50,7 +50,7 @@ function Test-PortalStorageLockActive {
     param($State)
     $lock = Get-SV $State 'lock'
     if (-not $lock) { return $false }
-    $since = [datetime]::Parse([string]$lock.since, [cultureinfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+    $since = (ConvertTo-PortalUtc $lock.since)
     $max = (Get-PortalStorageSettings).lockTimeoutMinutes
     if (((Get-Date).ToUniversalTime() - $since).TotalMinutes -gt $max) { return $false }    # stale lock (crashed process)
     if ($lock.Contains('pid') -and $lock.pid -and $lock.host -eq [Environment]::MachineName) {
@@ -65,7 +65,7 @@ function Get-PortalStorageCooldown {
     param($State)
     $last = Get-SV $State 'lastRescanAt'
     if (-not $last) { return 0 }
-    $t = [datetime]::Parse([string]$last, [cultureinfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+    $t = (ConvertTo-PortalUtc $last)
     $left = $t.AddMinutes((Get-PortalStorageSettings).rescanCooldownMinutes) - (Get-Date).ToUniversalTime()
     return [math]::Max(0, [int][math]::Ceiling($left.TotalSeconds))
 }
@@ -161,7 +161,7 @@ function Get-PortalStorageDeviceOption {
         throw "No storage scan for cluster $Cluster yet. Use 'Rescan storage' (requires re-authentication)."
     }
     $min = (Get-PortalStorageSettings).minLunSizeGB
-    $when = ([datetime]::Parse([string]$s.scannedAt, [cultureinfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind)).ToUniversalTime().ToString('yyyy-MM-dd HH:mm')
+    $when = (ConvertTo-PortalUtc $s.scannedAt).ToString('yyyy-MM-dd HH:mm')
     return @(@($s.devices) | Where-Object { [double](Get-SV $_ 'sizeGB' 0) -ge $min -and (Get-SV $_ 'allHosts' $false) } |
         Sort-Object { $_.canonicalName } | ForEach-Object {
             [ordered]@{ value = [string]$_.canonicalName

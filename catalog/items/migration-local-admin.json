@@ -1,0 +1,79 @@
+{
+  "$schema": "../schema/catalog-item.schema.json",
+  "id": "migration-local-admin",
+  "version": "1.0.0",
+  "enabled": true,
+  "name": "Migration: break-glass account",
+  "category": "Migration",
+  "icon": "security",
+  "summary": "Creates the local administrator (Windows) / sudo user (Linux) used after the move, and proves the login works.",
+  "description": "Through VMware Tools with the guest credentials of Admin > Migration. Windows: local account (vault entry localAdmin), never expires, member of Administrators by SID; accounts the portal creates are recorded so only those are removed later; a login AS the account proves it works with an elevated token. Linux: tagged user, chpasswd, real sudo rights (checked with sudo -l, else a validated sudoers.d drop-in); a half-created account is removed again; sshd is reported, never changed.",
+  "owner": "Infrastructure Operations",
+  "tags": [
+    "Migration",
+    "Guest OS",
+    "Windows",
+    "Linux"
+  ],
+  "estimatedDuration": "2-10 min",
+  "access": {
+    "roles": [
+      "Requester",
+      "Approver",
+      "Admin"
+    ],
+    "teams": [
+      "@datacenter"
+    ]
+  },
+  "approval": {
+    "required": false
+  },
+  "migration": {
+    "step": "local-admin"
+  },
+  "execution": {
+    "handler": "Set-MigrationLocalAdmin.ps1",
+    "requiresVCenter": true,
+    "siteInput": "Site",
+    "timeoutMinutes": 60,
+    "fixedParameters": {}
+  },
+  "inputs": [
+    {
+      "name": "WaveId",
+      "label": "Wave",
+      "type": "text",
+      "hidden": true,
+      "required": true,
+      "validation": {
+        "pattern": "^WAVE-\\d{8}-[A-F0-9]{4}$"
+      }
+    },
+    {
+      "name": "Site",
+      "label": "Target site",
+      "type": "select",
+      "hidden": true,
+      "required": true,
+      "source": {
+        "type": "sites"
+      }
+    },
+    {
+      "name": "DryRun",
+      "label": "Validate only (nothing is changed)",
+      "type": "boolean",
+      "hidden": true,
+      "default": false
+    },
+    {
+      "name": "TakeOverExisting",
+      "label": "Take over an existing account of that name (reset its password)",
+      "type": "boolean",
+      "default": false,
+      "group": "Options",
+      "help": "An account the portal did not create is never removed later."
+    }
+  ]
+}

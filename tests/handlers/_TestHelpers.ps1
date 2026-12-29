@@ -22,6 +22,7 @@ if (-not $global:SspHandlerTestRoot) {
     $global:SspHandlerTestRoot = $tmp
 }
 $env:SSP_PORTAL_ROOT = $global:SspHandlerTestRoot
+$env:SSP_GUEST_INLINE_MAX = '100000000'   # the Invoke-VMScript stubs read the script text; GuestTransfer.Tests covers the file copy
 foreach ($m in 'modules/Portal.Core.psm1', 'modules/Portal.Security.psm1', 'modules/Portal.Data.psm1', 'modules/Portal.Storage.psm1', 'automation/lib/Portal.Report.psm1') {
     Import-Module (Join-Path $global:SspHandlerTestRoot $m) -Force -Global -DisableNameChecking
 }

@@ -1,0 +1,96 @@
+{
+  "$schema": "../schema/catalog-item.schema.json",
+  "id": "migration-fix-network",
+  "version": "1.0.0",
+  "enabled": true,
+  "name": "Migration: fix port groups",
+  "category": "Migration",
+  "icon": "network",
+  "summary": "Puts the NICs of restored VMs on the port groups their source networks map to (no Veeam).",
+  "description": "Recovery. For every VM of the wave already in the target site, each NIC is matched to its source NIC (MAC, then name, then position) and set on the mapped port group (map lines, default, or same name); then the network check runs.",
+  "owner": "Infrastructure Operations",
+  "tags": [
+    "Migration",
+    "Recovery",
+    "Network"
+  ],
+  "estimatedDuration": "1-5 min",
+  "access": {
+    "roles": [
+      "Requester",
+      "Approver",
+      "Admin"
+    ],
+    "teams": [
+      "@datacenter"
+    ]
+  },
+  "approval": {
+    "required": false
+  },
+  "migration": {
+    "step": "fix-network"
+  },
+  "execution": {
+    "handler": "Start-MigrationRestore.ps1",
+    "requiresVCenter": true,
+    "siteInput": "Site",
+    "timeoutMinutes": 60,
+    "fixedParameters": {
+      "Mode": "FixNetworks"
+    }
+  },
+  "inputs": [
+    {
+      "name": "WaveId",
+      "label": "Wave",
+      "type": "text",
+      "hidden": true,
+      "required": true,
+      "validation": {
+        "pattern": "^WAVE-\\d{8}-[A-F0-9]{4}$"
+      }
+    },
+    {
+      "name": "Site",
+      "label": "Target site",
+      "type": "select",
+      "hidden": true,
+      "required": true,
+      "source": {
+        "type": "sites"
+      }
+    },
+    {
+      "name": "DryRun",
+      "label": "Validate only (nothing is changed)",
+      "type": "boolean",
+      "hidden": true,
+      "default": false
+    },
+    {
+      "name": "DefaultPortGroup",
+      "label": "Default port group",
+      "type": "select",
+      "required": false,
+      "group": "Networks",
+      "source": {
+        "type": "portgroups",
+        "dependsOn": [
+          "Site"
+        ]
+      }
+    },
+    {
+      "name": "PortGroupMap",
+      "label": "Port group map",
+      "type": "textarea",
+      "required": false,
+      "group": "Networks",
+      "placeholder": "VLAN310-App=dvPG-App-310",
+      "validation": {
+        "maxLength": 8000
+      }
+    }
+  ]
+}

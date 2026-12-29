@@ -9,6 +9,12 @@
     pwsh -File /opt/ssp/tools/Set-PortalEndpoint.ps1 -Port 443 -CertificateFile /etc/ssp/tls/portal.crt -CertificateKeyFile /etc/ssp/tls/portal.key
 .EXAMPLE
     pwsh -File .\tools\Set-PortalEndpoint.ps1 -Port 8443 -CertificateThumbprint 0123...    # Windows certificate store
+.EXAMPLE
+    pwsh -File .\tools\Set-PortalEndpoint.ps1 -NewSecretPath        # the portal answers only on https://server:port/<random>/
+.EXAMPLE
+    pwsh -File .\tools\Set-PortalEndpoint.ps1 -BasePath ''          # back to the root path
+.NOTES
+    A new base path takes effect when the portal (re)starts. -NewSecretPath -KeepExisting does nothing when a path is set.
 #>
 [CmdletBinding()]
 param(
@@ -17,7 +23,10 @@ param(
     [string] $CertificateKeyFile,
     [string] $CertificatePasswordEnvVar,
     [string] $CertificateThumbprint,
-    [string] $Address
+    [string] $Address,
+    [AllowEmptyString()] [string] $BasePath,
+    [switch] $NewSecretPath,
+    [switch] $KeepExisting
 )
 $ErrorActionPreference = 'Stop'
 try {
@@ -31,10 +40,19 @@ try {
         if ($f -and -not (Test-Path -LiteralPath $f)) { throw "File not found: $f" }
     }
     $setPort = $PSBoundParameters.ContainsKey('Port')
+    $setBase = $PSBoundParameters.ContainsKey('BasePath') -or $NewSecretPath
+    if ($setBase -and $KeepExisting -and (Get-PortalBasePath)) { $setBase = $false }
+    if ($NewSecretPath) { $BasePath = New-PortalBasePath }
+    if ($setBase) {
+        $BasePath = ([string]$BasePath).Trim().TrimEnd('/')
+        if ($BasePath -and -not $BasePath.StartsWith('/')) { $BasePath = '/' + $BasePath }
+        if (-not (Test-PortalBasePath $BasePath)) { throw "Base path '$BasePath': use '/' + 8-64 letters, digits, - or _ (or '' for the root)." }
+    }
     Update-PortalConfig -Mutate {
         param($cfg)
         if ($setPort) { $cfg.portal['port'] = $Port }
         if ($Address) { $cfg.portal['address'] = $Address }
+        if ($setBase) { $cfg.portal['basePath'] = $BasePath }
         if ($CertificateFile) {
             $cfg.portal['protocol'] = 'Https'
             $cfg.portal['certificateFile'] = $CertificateFile
@@ -50,6 +68,8 @@ try {
     }.GetNewClosure()
     Write-PortalAudit -Actor "CLI\$([Environment]::UserName)" -Action 'portal.endpoint' -Details @{ port = $Port; certificateFile = $CertificateFile }
     $c = (Get-PortalConfig).portal
+    if ($setBase) { Write-PortalAudit -Actor "CLI\$([Environment]::UserName)" -Action 'portal.basepath' -Details @{ secret = [bool]$BasePath } }
+    Write-Host "Portal path: $(if ($c.Contains('basePath') -and $c.basePath) { "$($c.basePath)/  (secret: the portal answers only there)" } else { '/ (root)' })"
     Write-Host "Endpoint: $($c.protocol) port $($c.port) certificate $(if ($c.certificateFile) { $c.certificateFile } elseif ($c.certificateThumbprint) { "thumbprint $($c.certificateThumbprint)" } else { 'self-signed (lab)' })"
     exit 0
 }

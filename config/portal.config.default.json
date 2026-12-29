@@ -520,6 +520,73 @@
       "updateRoundMinutes": 120,
       "domainJoinAttempts": 3,
       "maxBootstrapMinutes": 300
+    },
+    "migration": {
+      "enabled": true,
+      "sourceSites": [],
+      "targetSites": [],
+      "maxVmsPerWave": 50,
+      "dnsSuffix": "",
+      "dnsServers": [],
+      "renamePrefix": "MIGRATED_",
+      "readinessMaxAgeHours": 24,
+      "restorePointMaxAgeHours": 24,
+      "credentials": {
+        "guestWindows": "migration-guest-windows",
+        "guestLinux": "migration-guest-linux",
+        "localAdmin": "migration-localadmin",
+        "veeam": "migration-veeam"
+      },
+      "localAdmin": {
+        "description": "Break-glass local admin (migration)",
+        "linuxTag": "SSP migration break-glass",
+        "linuxSudoGroups": [
+          "wheel",
+          "sudo"
+        ]
+      },
+      "windows": {
+        "bootTaskName": "SSP-Migration-RevertToDhcp",
+        "dataFolder": "SSP-Migration",
+        "minFreeGB": 5,
+        "minFreePercent": 10
+      },
+      "linux": {
+        "diskFullPercent": 90,
+        "backupFolder": "/var/lib/ssp-migration",
+        "databasePorts": {
+          "1433": "SQL Server",
+          "1521": "Oracle",
+          "3306": "MySQL/MariaDB",
+          "5432": "PostgreSQL",
+          "27017": "MongoDB",
+          "6379": "Redis",
+          "9200": "Elasticsearch"
+        }
+      },
+      "veeam": {
+        "server": "",
+        "port": 9392,
+        "useCurrentUser": false,
+        "targetServerName": "",
+        "restoreReason": "Migration wave {Wave}",
+        "maxConcurrentRestores": 2,
+        "pollSeconds": 15,
+        "restoreTimeoutMinutes": 720,
+        "datastoreHeadroomPercent": 5,
+        "jobProfile": {
+          "namePattern": "Migration {Wave} {Date}",
+          "repository": "",
+          "proxyName": "",
+          "description": "Migration backup (created by the Self-Service Portal)",
+          "retentionRestorePoints": 7,
+          "backupMode": "ForwardForever",
+          "syntheticFullDay": "Saturday",
+          "scheduleMode": "Daily",
+          "scheduleTime": "22:00",
+          "highPriority": false
+        }
+      }
     }
   }
 }

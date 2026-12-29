@@ -25,7 +25,7 @@ function Get-PortalPath {
     param(
         [Parameter(Mandatory)]
         [ValidateSet('Root', 'Config', 'CatalogItems', 'CatalogSchema', 'Handlers', 'AutomationLib', 'Automation',
-                     'Requests', 'Inventory', 'JobLogs', 'Audit', 'PortalLog', 'Web', 'Reports')]
+                     'Requests', 'Inventory', 'JobLogs', 'Audit', 'PortalLog', 'Web', 'Reports', 'Migration')]
         [string] $Name
     )
     $root = Get-PortalRoot
@@ -40,6 +40,7 @@ function Get-PortalPath {
         'Requests'      { Join-Path $root 'data/requests' }
         'Inventory'     { Join-Path $root 'data/inventory' }
         'Reports'       { Join-Path $root 'data/reports' }
+        'Migration'     { Join-Path $root 'data/migration' }
         'JobLogs'       { Join-Path $root 'logs/jobs' }
         'Audit'         { Join-Path $root 'logs/audit.jsonl' }
         'PortalLog'     { Join-Path $root 'logs/portal.log' }
@@ -125,6 +126,31 @@ function Invoke-PortalLock {
     }
 }
 
+function Test-PortalBasePath {
+    <# '' (portal at the root) or a secret path: one segment of 8-64 letters, digits, - or _, starting with '/'. #>
+    param([AllowEmptyString()] [string] $Path)
+    return ($Path -eq '' -or $Path -cmatch '^/[A-Za-z0-9_-]{8,64}$')
+}
+
+function Get-PortalBasePath {
+    <#
+    .SYNOPSIS The secret path the portal answers on (portal.basePath), e.g. '/k7Qf3x9zP2mA'; '' = root.
+    .NOTES    Read when the server starts: a change takes effect after a restart (Admin > Portal).
+    #>
+    [CmdletBinding()] param()
+    $c = Get-PortalConfig
+    $p = if ($c.Contains('portal') -and $c.portal.Contains('basePath')) { [string]$c.portal.basePath } else { '' }
+    $p = $p.Trim().TrimEnd('/')
+    if (-not (Test-PortalBasePath $p)) { Write-Warning "portal.basePath '$p' is not valid (/ + 8-64 letters, digits, - or _): the portal answers on the root path."; return '' }
+    return $p
+}
+
+function New-PortalBasePath {
+    <# A random secret path: '/' + 16 characters (letters and digits, about 95 bits). #>
+    $alpha = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+    return '/' + (-join (1..16 | ForEach-Object { $alpha[[System.Security.Cryptography.RandomNumberGenerator]::GetInt32($alpha.Length)] }))
+}
+
 function Get-PortalConfig {
     <# Returns the portal configuration (hashtable). Re-read automatically when the file changes. #>
     [CmdletBinding()] param([switch] $Force)
@@ -187,6 +213,26 @@ function Write-PortalAudit {
 }
 
 function Get-PortalTimestamp { (Get-Date).ToUniversalTime().ToString('o') }
+
+function ConvertTo-PortalUtc {
+    <#
+    .SYNOPSIS A stored timestamp as a UTC [datetime] ($null when empty / not a date).
+    .NOTES    Read-PortalJson (ConvertFrom-Json) turns ISO strings into [datetime] (Kind Utc); casting that to [string]
+              drops the 'Z', and [datetime]::Parse(...).ToUniversalTime() then shifts it by the server's UTC offset.
+              Timestamps written by the portal are UTC: a value without a zone is read as UTC.
+    #>
+    param($Value)
+    if ($null -eq $Value -or "$Value" -eq '') { return $null }
+    if ($Value -is [datetime]) {
+        if ($Value.Kind -eq [DateTimeKind]::Unspecified) { return [datetime]::SpecifyKind($Value, [DateTimeKind]::Utc) }
+        return $Value.ToUniversalTime()
+    }
+    if ($Value -is [datetimeoffset]) { return $Value.UtcDateTime }
+    $d = [datetime]::MinValue
+    $styles = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
+    if ([datetime]::TryParse([string]$Value, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$d)) { return $d }
+    return $null
+}
 
 function Get-PortalErrorDetail {
     <# Flattens an error and all inner exceptions into one readable line ("see inner exception" is useless in a UI). #>
@@ -284,6 +330,6 @@ function Get-PortalWorkloadCluster {
     return $null
 }
 
-Export-ModuleMember -Function Get-PortalRoot, Get-PortalPath, ConvertTo-PortalHashtable, Read-PortalJson, Write-PortalJson,
+Export-ModuleMember -Function ConvertTo-PortalUtc, Get-PortalRoot, Get-PortalPath, Test-PortalBasePath, Get-PortalBasePath, New-PortalBasePath, ConvertTo-PortalHashtable, Read-PortalJson, Write-PortalJson,
     Invoke-PortalLock, Get-PortalConfig, Get-PortalSite, Write-PortalLog, Write-PortalAudit, Get-PortalTimestamp, Get-PortalErrorDetail,
     Get-PortalHandlerRoot, Resolve-PortalHandlerPath, Resolve-PortalSiteValue, Resolve-PortalTeamToken, Get-PortalWorkloadCluster

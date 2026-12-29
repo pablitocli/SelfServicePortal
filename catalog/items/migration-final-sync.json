@@ -1,0 +1,117 @@
+{
+  "$schema": "../schema/catalog-item.schema.json",
+  "id": "migration-final-sync",
+  "version": "1.0.0",
+  "enabled": true,
+  "name": "Migration: final sync (outage)",
+  "category": "Migration",
+  "icon": "backup",
+  "summary": "Shuts the source VMs down, runs the last incremental and proves every restore point is newer than the shutdown.",
+  "description": "PRODUCTION OUTAGE. Checks first (nothing is shut down if one fails): the job protects every VM, every VM is found by id, the job is not running. Then guest shutdown through VMware Tools, the chosen policy for VMs that do not go off, the job run followed to the end, and the proof: each newest restore point must be newer than the VM's shutdown, otherwise the step FAILS and nothing may be restored.",
+  "owner": "Infrastructure Operations",
+  "tags": [
+    "Migration",
+    "Veeam",
+    "Outage"
+  ],
+  "estimatedDuration": "15 min - several hours",
+  "access": {
+    "roles": [
+      "Requester",
+      "Approver",
+      "Admin"
+    ],
+    "teams": [
+      "@datacenter"
+    ]
+  },
+  "approval": {
+    "required": true,
+    "approverRoles": [
+      "Approver",
+      "Admin"
+    ]
+  },
+  "migration": {
+    "step": "final-sync"
+  },
+  "execution": {
+    "handler": "Invoke-MigrationFinalSync.ps1",
+    "requiresVCenter": true,
+    "siteInput": "Site",
+    "timeoutMinutes": 1500,
+    "fixedParameters": {}
+  },
+  "inputs": [
+    {
+      "name": "WaveId",
+      "label": "Wave",
+      "type": "text",
+      "hidden": true,
+      "required": true,
+      "validation": {
+        "pattern": "^WAVE-\\d{8}-[A-F0-9]{4}$"
+      }
+    },
+    {
+      "name": "Site",
+      "label": "Target site",
+      "type": "select",
+      "hidden": true,
+      "required": true,
+      "source": {
+        "type": "sites"
+      }
+    },
+    {
+      "name": "DryRun",
+      "label": "Validate only (nothing is changed)",
+      "type": "boolean",
+      "hidden": true,
+      "default": false
+    },
+    {
+      "name": "ShutdownTimeoutMinutes",
+      "label": "Guest shutdown timeout (minutes)",
+      "type": "number",
+      "default": 15,
+      "group": "Shutdown",
+      "validation": {
+        "min": 1,
+        "max": 240
+      }
+    },
+    {
+      "name": "OnShutdownTimeout",
+      "label": "VMs that do not shut down (or have no VMware Tools)",
+      "type": "select",
+      "required": true,
+      "default": "Abort",
+      "group": "Shutdown",
+      "options": [
+        {
+          "value": "Abort",
+          "label": "Abort - do not start the job"
+        },
+        {
+          "value": "HardPowerOff",
+          "label": "Power them off hard, then continue"
+        }
+      ]
+    },
+    {
+      "name": "JobTimeoutMinutes",
+      "label": "Follow the job for at most (minutes)",
+      "type": "number",
+      "default": 240,
+      "group": "Job",
+      "validation": {
+        "min": 10,
+        "max": 1440
+      }
+    }
+  ],
+  "security": {
+    "requireReauth": true
+  }
+}

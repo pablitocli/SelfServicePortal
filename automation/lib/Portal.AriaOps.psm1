@@ -10,7 +10,7 @@
     Disconnect-PortalAria releases it. The token is added to the job's secret list so it is never written to a log.
 
     Every call goes through Invoke-PortalAriaRequest. A connection object may carry a 'Transport' scriptblock
-    (param($Method, $Path, $Body, $OutFile)) that replaces the HTTP call - the offline tests use it.
+    (param($Method, $Path, $Body, $OutFile, $Aria)) that replaces the HTTP call - the offline tests use it.
 
     Times: the API uses epoch milliseconds (UTC). Functions take and return [DateTimeOffset].
 #>
@@ -54,7 +54,7 @@ function Invoke-PortalAriaRequest {
         [string] $OutFile
     )
     $transport = Get-AriaVal $Aria 'Transport'
-    if ($transport) { return (& $transport $Method $Path $Body $OutFile) }
+    if ($transport) { return (& $transport $Method $Path $Body $OutFile $Aria) }
 
     $uri = $Aria.BaseUri + $Path
     $headers = @{ Accept = 'application/json' }
@@ -296,7 +296,7 @@ function Get-PortalAriaReportDefinitions {
     $r = Invoke-PortalAriaRequest -Aria $Aria -Path '/reportdefinitions?pageSize=1000'
     return @(@(Get-AriaVal $r 'reportDefinitions' @()) | ForEach-Object {
         [ordered]@{ id = [string](Get-AriaVal $_ 'id' ''); name = [string](Get-AriaVal $_ 'name' ''); description = [string](Get-AriaVal $_ 'description' '')
-                    subject = @(Get-AriaVal $_ 'subject' @()) | ForEach-Object { [string]$_ } }
+                    subject = @(@(Get-AriaVal $_ 'subject' @()) | ForEach-Object { [string]$_ }) }
     } | Where-Object { $_.id } | Sort-Object { $_.name })
 }
 
@@ -345,6 +345,144 @@ function Get-PortalAriaResourceUrl {
     return $t.Replace('{endpoint}', [string]$Aria.Endpoint).Replace('{id}', [uri]::EscapeDataString($ResourceId))
 }
 
+function Resolve-PortalAriaAuthSource {
+    <#
+    .SYNOPSIS Picks the Aria Operations authentication source for an account.
+    .DESCRIPTION
+        'user' (no domain part) or user@local -> local. user@domain / DOMAIN\user -> the source whose name or properties
+        (domain, base DN, host) match the domain; with a single directory source and no match, that source.
+        Otherwise local, with a reason the Admin page shows.
+    .OUTPUTS  @{ name; reason; matched (bool) }
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] [string] $Username, $Sources = @())
+    $domain = if ($Username -match '^[^@\\]+@(.+)$') { $Matches[1] } elseif ($Username -match '^([^\\]+)\\.+$') { $Matches[1] } else { '' }
+    if (-not $domain -or $domain -in 'local', 'localhost') { return [ordered]@{ name = 'local'; reason = 'The account has no domain part: local account.'; matched = $true } }
+    $label = $domain.Split('.')[0]
+    $baseDn = (($domain.Split('.') | ForEach-Object { "DC=$_" }) -join ',')
+    $best = $null; $bestScore = 0
+    $list = @(@($Sources) | Where-Object { $_ -and [string](Get-AriaVal $_ 'name' '') -and [string](Get-AriaVal $_ 'name' '') -ne 'local' })
+    foreach ($s in $list) {
+        $name = [string](Get-AriaVal $s 'name' '')
+        $vals = @(@(Get-AriaVal $s 'property' @()) | ForEach-Object { [string](Get-AriaVal $_ 'value' '') } | Where-Object { $_ })
+        $score = 0
+        if ($name -ieq $domain -or ($vals | Where-Object { $_ -ieq $domain })) { $score = 4 }
+        elseif ($vals | Where-Object { $_ -ieq $baseDn -or $_ -like "*.$domain" }) { $score = 3 }
+        elseif ($name -ieq $label) { $score = 2 }
+        elseif ($name -like "*$label*") { $score = 1 }
+        if ($score -gt $bestScore) { $best = $name; $bestScore = $score }
+    }
+    if ($best) { return [ordered]@{ name = $best; reason = "Source '$best' matches the domain $domain."; matched = $true } }
+    if ($list.Count -eq 1) {
+        $n = [string](Get-AriaVal $list[0] 'name' '')
+        return [ordered]@{ name = $n; reason = "Only one directory source ('$n') is configured in Aria Operations."; matched = $true }
+    }
+    return [ordered]@{ name = 'local'; reason = "No authentication source matches the domain $domain$(if ($list.Count) { " (sources: $(@($list | ForEach-Object { Get-AriaVal $_ 'name' '' }) -join ', '))" })."; matched = $false }
+}
+
+function Invoke-PortalAriaDiscovery {
+    <#
+    .SYNOPSIS First-connection discovery of an Aria Operations instance from endpoint + account only.
+    .DESCRIPTION
+        1. TLS: GET /versions/current with certificate validation; on a certificate error, again without it
+           (invalidCertificateAction = Fail when trusted, Ignore + warning otherwise).
+        2. Authentication sources (GET /auth/sources) and the source matching the account (Resolve-PortalAriaAuthSource).
+        3. Token, version, report definitions (the ones for VirtualMachine / HostSystem / ClusterComputeResource are
+           proposed), visible VM count. The token is released at the end. Nothing is changed in Aria.
+    .PARAMETER Transport  Test seam: replaces the HTTP calls (see Invoke-PortalAriaRequest).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string] $Endpoint,
+        [Parameter(Mandatory)] [pscredential] $Credential,
+        [switch] $UseSystemProxy,
+        [scriptblock] $Transport,
+        [int] $TimeoutSec = 60
+    )
+    $ep = $Endpoint.Trim() -replace '^https?://', '' -replace '/.*$', ''
+    if ($ep -notmatch '^[A-Za-z0-9.-]+(:\d{1,5})?$') { throw "Aria Operations endpoint '$ep' is not a valid host name." }
+    $warnings = [System.Collections.Generic.List[string]]::new()
+    $conn = [pscustomobject]@{
+        Site = ''; Endpoint = $ep; BaseUri = "https://$ep/suite-api/api"; UiUri = "https://$ep/ui/"; AuthSource = 'local'
+        SkipCertificateCheck = $false; NoProxy = -not [bool]$UseSystemProxy; TimeoutSec = $TimeoutSec; Token = $null; ValidUntil = $null
+        Version = ''; ObjectUrlTemplate = ''; Transport = $Transport
+    }
+    $tlsError = { param($m) [string]$m -match 'SSL|certificate|TLS|trust relationship|RemoteCertificate' -and [string]$m -notmatch '\(HTTP \d{3}\)' }
+
+    # 1. TLS trust
+    $trusted = $true; $version = $null
+    try { $version = Invoke-PortalAriaRequest -Aria $conn -Path '/versions/current' }
+    catch {
+        $m = $_.Exception.Message
+        if (& $tlsError $m) {
+            $trusted = $false; $conn.SkipCertificateCheck = $true
+            try { $version = Invoke-PortalAriaRequest -Aria $conn -Path '/versions/current' }
+            catch { if ($_.Exception.Message -notmatch '\(HTTP \d{3}\)') { throw "Aria Operations at ${ep}: $($_.Exception.Message)" } }
+            $warnings.Add("The certificate of $ep is not trusted by the portal server: certificate validation set to Ignore. Import the issuing CA on the portal server and set it to Fail.")
+        }
+        elseif ($m -notmatch '\(HTTP \d{3}\)') { throw "Aria Operations at ${ep} is not reachable: $m" }   # an HTTP status means TLS and routing work
+    }
+
+    # 2. Authentication sources (anonymous first; again with the token when the instance requires it)
+    $sources = $null
+    try { $sources = @(Get-AriaVal (Invoke-PortalAriaRequest -Aria $conn -Path '/auth/sources') 'sources' @()) } catch { $sources = $null }
+    $user = $Credential.UserName
+    $pick = Resolve-PortalAriaAuthSource -Username $user -Sources @($sources)
+    $candidates = [System.Collections.Generic.List[string]]::new(); $candidates.Add([string]$pick.name)
+    if ($null -eq $sources -and $pick.name -eq 'local' -and $user -match '[@\\]') {
+        # Sources not readable without a token: try the domain as the source name (common naming), then local.
+        $dom = if ($user -match '@(.+)$') { $Matches[1] } else { $user.Split('\')[0] }
+        $candidates.Clear(); foreach ($c in $dom, $dom.Split('.')[0], 'local') { if (-not $candidates.Contains($c)) { $candidates.Add($c) } }
+    }
+    $pw = $Credential.GetNetworkCredential().Password
+    $tok = $null; $lastErr = $null; $usedSource = $null
+    foreach ($src in $candidates) {
+        $names = @($user); if ($src -ne 'local' -and $user -match '^([^@\\]+)@') { $names += $Matches[1] }
+        foreach ($n in $names) {
+            $body = [ordered]@{ username = $n; password = $pw }
+            if ($src -ne 'local') { $body['authSource'] = $src }
+            try { $tok = Invoke-PortalAriaRequest -Aria $conn -Method Post -Path '/auth/token/acquire' -Body $body; $usedSource = $src; break }
+            catch { $lastErr = $_.Exception.Message.Replace($pw, '********') }
+        }
+        if ($tok) { break }
+    }
+    $pw = $null
+    if (-not $tok -or -not (Get-AriaVal $tok 'token')) { throw "Aria Operations sign-in failed for '$user' (auth source $($candidates -join ' / ')): $lastErr" }
+    $conn.Token = [string]$tok.token; $conn.AuthSource = $usedSource
+    $js = Get-Variable -Name JobSecrets -Scope Global -ValueOnly -ErrorAction SilentlyContinue
+    if ($js -is [System.Collections.Generic.List[string]]) { $js.Add($conn.Token) }
+    try {
+        if ($null -eq $sources) {
+            try { $sources = @(Get-AriaVal (Invoke-PortalAriaRequest -Aria $conn -Path '/auth/sources') 'sources' @()) } catch { $sources = @() }
+            if ($usedSource -ne $pick.name) { $pick = [ordered]@{ name = $usedSource; reason = "Sign-in succeeded with the source '$usedSource'."; matched = $true } }
+        }
+        if (-not $pick.matched) { $warnings.Add($pick.reason + ' Using local.') }
+        if (-not $version) { try { $version = Invoke-PortalAriaRequest -Aria $conn -Path '/versions/current' } catch { $version = $null } }
+        $conn.Version = [string](Get-AriaVal $version 'releaseName' (Get-AriaVal $version 'humanlyReadableReleaseDate' ''))
+        $defs = @(Get-PortalAriaReportDefinitions -Aria $conn)
+        $kinds = 'VirtualMachine', 'HostSystem', 'ClusterComputeResource'
+        $proposed = @($defs | Where-Object { @($_.subject | Where-Object { $kinds -contains $_ }).Count })
+        $vmCount = $null
+        try { $vmCount = [int](Get-AriaVal (Get-AriaVal (Invoke-PortalAriaRequest -Aria $conn -Path '/resources?resourceKind=VirtualMachine&adapterKind=VMWARE&pageSize=1') 'pageInfo' @{}) 'totalCount' 0) } catch { $vmCount = $null }
+        return [ordered]@{
+            ok                       = $true
+            endpoint                 = $ep
+            version                  = $conn.Version
+            user                     = $user
+            certificateTrusted       = $trusted
+            invalidCertificateAction = $(if ($trusted) { 'Fail' } else { 'Ignore' })
+            authSources              = @(@($sources) | ForEach-Object { [ordered]@{ name = [string](Get-AriaVal $_ 'name' ''); type = [string](Get-AriaVal (Get-AriaVal $_ 'sourceType' @{}) 'name' '') } } | Where-Object { $_.name })
+            authSource               = [string]$pick.name
+            authSourceReason         = [string]$pick.reason
+            virtualMachines          = $vmCount
+            reportDefinitions        = $defs
+            proposedReports          = @($proposed | ForEach-Object { [ordered]@{ id = $_.id; name = $_.name; subject = @($_.subject) } })
+            warnings                 = @($warnings)
+        }
+    }
+    finally { Disconnect-PortalAria -Aria $conn }
+}
+
 Export-ModuleMember -Function Get-PortalAriaSettings, Invoke-PortalAriaRequest, Connect-PortalAria, Disconnect-PortalAria, Find-PortalAriaResource,
     Get-PortalAriaRelated, Get-PortalAriaStatKey, Get-PortalAriaStats, Get-PortalAriaLatest, Get-PortalAriaBadges, Get-PortalAriaAlerts,
-    Get-PortalAriaReportDefinitions, Invoke-PortalAriaReport, Get-PortalAriaResourceUrl
+    Get-PortalAriaReportDefinitions, Invoke-PortalAriaReport, Get-PortalAriaResourceUrl, Resolve-PortalAriaAuthSource, Invoke-PortalAriaDiscovery

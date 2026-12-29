@@ -1,0 +1,93 @@
+{
+  "$schema": "../schema/catalog-item.schema.json",
+  "id": "migration-move-folder",
+  "version": "1.0.0",
+  "enabled": true,
+  "name": "Migration: move to VM folder",
+  "category": "Migration",
+  "icon": "vm",
+  "summary": "Files the migrated VMs in their VM folder of the target site (inventory only).",
+  "description": "One folder for every VM and/or per-VM lines VM=Datacenter/Folder/Sub. Same datacenter only, never the vCLS folder, verified by reading the VM again.",
+  "owner": "Infrastructure Operations",
+  "tags": [
+    "Migration",
+    "Inventory"
+  ],
+  "estimatedDuration": "1-5 min",
+  "access": {
+    "roles": [
+      "Requester",
+      "Approver",
+      "Admin"
+    ],
+    "teams": [
+      "@datacenter"
+    ]
+  },
+  "approval": {
+    "required": false
+  },
+  "migration": {
+    "step": "move-folder"
+  },
+  "execution": {
+    "handler": "Move-MigrationVmFolder.ps1",
+    "requiresVCenter": true,
+    "siteInput": "Site",
+    "timeoutMinutes": 30,
+    "fixedParameters": {}
+  },
+  "inputs": [
+    {
+      "name": "WaveId",
+      "label": "Wave",
+      "type": "text",
+      "hidden": true,
+      "required": true,
+      "validation": {
+        "pattern": "^WAVE-\\d{8}-[A-F0-9]{4}$"
+      }
+    },
+    {
+      "name": "Site",
+      "label": "Target site",
+      "type": "select",
+      "hidden": true,
+      "required": true,
+      "source": {
+        "type": "sites"
+      }
+    },
+    {
+      "name": "DryRun",
+      "label": "Validate only (nothing is changed)",
+      "type": "boolean",
+      "hidden": true,
+      "default": false
+    },
+    {
+      "name": "Folder",
+      "label": "VM folder",
+      "type": "select",
+      "required": false,
+      "group": "Destination",
+      "source": {
+        "type": "folders",
+        "dependsOn": [
+          "Site"
+        ]
+      }
+    },
+    {
+      "name": "PerVmFolders",
+      "label": "Per-VM folders",
+      "type": "textarea",
+      "required": false,
+      "group": "Destination",
+      "placeholder": "APP01=DC-MAIN/Production/Web",
+      "validation": {
+        "maxLength": 8000
+      }
+    }
+  ]
+}

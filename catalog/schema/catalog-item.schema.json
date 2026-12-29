@@ -193,6 +193,20 @@
           "description": "Submitting and approving this item need the password re-entered within security.session.reauthWindowMinutes."
         }
       }
+    },
+    "migration": {
+      "type": "object",
+      "description": "Migration step metadata: the item is run from a migration wave (Migration section), not from the marketplace.",
+      "additionalProperties": false,
+      "required": [
+        "step"
+      ],
+      "properties": {
+        "step": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{2,40}$"
+        }
+      }
     }
   },
   "definitions": {
@@ -411,6 +425,10 @@
           "type": "boolean",
           "default": false,
           "description": "Ask for a recent re-authentication before this input lookup runs and before the request is submitted or approved."
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "Not shown in the form; the value is set by the portal (migration items: WaveId, Site, DryRun)."
         }
       }
     }

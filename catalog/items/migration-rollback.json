@@ -1,0 +1,108 @@
+{
+  "$schema": "../schema/catalog-item.schema.json",
+  "id": "migration-rollback",
+  "version": "1.0.0",
+  "enabled": true,
+  "name": "Migration: roll back the cut-over",
+  "category": "Migration",
+  "icon": "backup",
+  "summary": "Shuts the restored copies down, renames the sources back, powers them on and re-enables the job. Nothing is deleted.",
+  "description": "Recovery. The copy in the target site goes off first (guest shutdown; a hard power-off only when allowed); then the source is renamed back (a failed rename blocks its power-on) and powered on; finally the Veeam job and its schedule are re-enabled. Anything written in the copies since the cut-over is NOT copied back.",
+  "owner": "Infrastructure Operations",
+  "tags": [
+    "Migration",
+    "Recovery"
+  ],
+  "estimatedDuration": "5-20 min",
+  "access": {
+    "roles": [
+      "Requester",
+      "Approver",
+      "Admin"
+    ],
+    "teams": [
+      "@datacenter"
+    ]
+  },
+  "approval": {
+    "required": true,
+    "approverRoles": [
+      "Approver",
+      "Admin"
+    ]
+  },
+  "migration": {
+    "step": "rollback"
+  },
+  "execution": {
+    "handler": "Invoke-MigrationRollback.ps1",
+    "requiresVCenter": true,
+    "siteInput": "Site",
+    "timeoutMinutes": 120,
+    "fixedParameters": {}
+  },
+  "inputs": [
+    {
+      "name": "WaveId",
+      "label": "Wave",
+      "type": "text",
+      "hidden": true,
+      "required": true,
+      "validation": {
+        "pattern": "^WAVE-\\d{8}-[A-F0-9]{4}$"
+      }
+    },
+    {
+      "name": "Site",
+      "label": "Target site",
+      "type": "select",
+      "hidden": true,
+      "required": true,
+      "source": {
+        "type": "sites"
+      }
+    },
+    {
+      "name": "DryRun",
+      "label": "Validate only (nothing is changed)",
+      "type": "boolean",
+      "hidden": true,
+      "default": false
+    },
+    {
+      "name": "ShutdownTimeoutMinutes",
+      "label": "Shutdown timeout for the copies (minutes)",
+      "type": "number",
+      "default": 10,
+      "group": "Options",
+      "validation": {
+        "min": 1,
+        "max": 120
+      }
+    },
+    {
+      "name": "AllowHardPowerOff",
+      "label": "Allow a hard power-off of copies that do not shut down",
+      "type": "boolean",
+      "default": false,
+      "group": "Options"
+    },
+    {
+      "name": "PowerOnSource",
+      "label": "Power the source VMs on",
+      "type": "boolean",
+      "default": true,
+      "group": "Options"
+    },
+    {
+      "name": "ReEnableJob",
+      "label": "Re-enable the Veeam job",
+      "type": "boolean",
+      "default": true,
+      "group": "Options"
+    }
+  ],
+  "security": {
+    "requireReauth": true
+  }
+}

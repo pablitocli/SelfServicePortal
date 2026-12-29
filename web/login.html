@@ -4,9 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sign in - Self-Service Portal</title>
-  <link rel="stylesheet" href="/assets/portal.css">
+  <link rel="stylesheet" href="assets/portal.css">
+  <script src="assets/theme.js"></script>
 </head>
 <body class="login-body">
+  <div class="login-tools"><button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch theme"></button></div>
   <main class="login-card">
     <div class="login-brand">
       <img id="brandLogo" class="brand-logo hidden" alt="">
@@ -20,7 +22,7 @@
 
     <!-- Step 1 posts JSON to /api/auth/login; on success the ticket is posted to /login (Pode form sign-in). -->
     <!-- method=post: even if the script cannot run, credentials are never placed in the URL. -->
-    <form id="loginForm" method="post" action="/login" autocomplete="on" novalidate>
+    <form id="loginForm" method="post" action="login" autocomplete="on" novalidate>
       <div id="credStep">
         <div class="field">
           <label for="username">Username</label>
@@ -40,13 +42,14 @@
       </div>
       <button class="btn btn-primary" type="submit" id="submitBtn" style="padding:10px">Sign in</button>
     </form>
-    <form id="ticketForm" method="post" action="/login" class="hidden">
+    <form id="ticketForm" method="post" action="login" class="hidden">
       <input type="hidden" name="username" id="tUser">
       <input type="hidden" name="password" id="tTicket">
     </form>
     <div class="login-foot" id="footerText">Confidential - Internal Use. Access is logged and audited.</div>
+    <div class="credit">Designed by <b>@pablitocli</b> &middot; Community Version</div>
   </main>
-  <script src="/assets/branding.js"></script>
-  <script src="/assets/login.js"></script>
+  <script src="assets/branding.js"></script>
+  <script src="assets/login.js"></script>
 </body>
 </html>

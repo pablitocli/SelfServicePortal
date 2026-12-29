@@ -73,6 +73,7 @@ Items are JSON files in `catalog/items/`. Start from `catalog/_templates/new-ite
 | `vmNotes` | no | bool | Appends the **VM notes** section (Admin > Customization > VM notes) to the form. The handler must declare `-VmNotes`. See [6.4](#64-vm-notes). |
 | `security` | no | object | `{ "requireReauth": true }` asks the user to confirm their password within the re-authentication window (`security.session.reauthWindowMinutes`, default 5 min) before they can **submit** or **approve** a request for this item. |
 | `inputs` | yes | array | Form fields, in display order. See [3](#3-inputs). |
+| `migration` | no | object | `{ "step": "restore" }` makes the item a step of a migration wave: hidden from the marketplace, started only from the wave page, which sets the inputs `WaveId`, `Site` and `DryRun` (the item must declare them). Step ids starting with `tool-` are normal marketplace tools. See [migration.md](migration.md). |
 
 ### 2.2 `access`
 
@@ -161,6 +162,7 @@ For `credential` inputs, `vaultTags` (string array) limits the offered vault ent
 | `visibleWhen` | all | `{ "field": "IpMode", "equals": "Static" }`. The field is shown, validated and passed only when the referenced earlier input has that value (compared as strings). Hidden fields are **not** passed to the handler. |
 | `requireReauth` | any | The user must confirm their password before this input's lookup runs (options endpoint), and again (if the window expired) when submitting; approvals of the request also require it. Use it for lookups that touch infrastructure (for example a storage rescan). |
 | `vaultTags` | credential | See [3.1](#31-input-types). |
+| `hidden` | all | Not rendered in the form; the value is set by the portal (migration steps: `WaveId`, `Site`, `DryRun`). Still validated server-side. |
 
 ## 4. Lookup sources
 

@@ -19,12 +19,15 @@ script, so adding a service needs no web development and no restart.
 | **Service catalog** | JSON items with typed inputs, live lookups from vCenter / AWS / Azure inventory, per-site fixed parameters, VM notes section, validation, hot reload. Visual catalog editor in Admin. |
 | **Workflow** | Optional approvals per item, team-scoped approvers, self-approval policy, out-of-process job runner with timeouts, live job log, rollback convention. |
 | **Shipped items (48)** | Build: Windows Server 2025 / AlmaLinux on vSphere, **batch Windows build from a CSV with in-guest bootstrap and closure report**, AWS EC2, Azure VMs, three-tier blueprint. Troubleshooting: **VM troubleshooting (guest OS + vSphere + Aria Operations, ranked probable causes)**, **incident evidence export (RCA)**, **Aria Operations reports**. Day 2: power (batch), disk, resize, snapshot, vMotion, test clone, decommission with quarantine, snapshot clean-up, local admins / RDP users, data disk initialization, move to folder, move computer to OU. Infrastructure: distributed port groups, DRS rules, host maintenance, new datastore (VMFS / NFS) with controlled rescans. Software: SQL Server 2022, Windows roles / MSDTC, agent baseline from a software repository, AlmaLinux baseline. Reports (HTML / CSV): vSphere health, version and hardening compliance, certificates, capacity forecast, right-sizing, DRS rule compliance, before / after change metrics, orphaned VMDK assessment, cloud cost. Admin: promote domain controller, copy customization spec. Backup policy by vSphere tag (vendor-agnostic). |
+| **Migration waves** | Move groups of VMs to another site with Veeam Backup & Replication in 12 ordered steps (pre-flight, backup job, break-glass account, network mode, readiness, final sync, restore, re-IP, validation, folder, clean-up) plus fix-network and rollback. Each step opens only when the previous one passed; every step has *Validate only*; guest work goes through VMware Tools. See [Migration](docs/migration.md). |
 | **Aria Operations** | Optional per-site connection to Aria Operations / VCF Operations (vault account, token per job): health, alerts, peak statistics and report definitions offered in forms. |
 | **Identity** | Local accounts, Active Directory and OpenLDAP (LDAPS / StartTLS), several directories at once, user@domain / DOMAIN\user routing, group → role and group → team mapping, sign-in simulation. |
 | **Security** | TOTP MFA with recovery codes (required for admin roles), password policy, lockout, 30-minute idle timeout with warning, re-authentication for sensitive actions, session revocation, admin networks, separation of duties (Catalog / Security / Vault admins), break-glass accounts, CSRF protection, full audit trail. |
 | **Credential vault** | AES-256-GCM vault for automation credentials (vCenter, guests, LDAP bind, cloud, APIs): write-only, scoped to items and teams, versioned, expiry-aware, injected into jobs as `[pscredential]` and masked in logs. |
+| **Connections by discovery** | vCenter, Aria Operations and Veeam ask only for the address and an account: the portal discovers datacenters, clusters, hosts, datastores, port groups, folders, templates, DNS, Aria auth sources and reports, Veeam repositories, proxies and jobs, and fills the settings. |
 | **White label** | Product name, organization, logo, colours, login text and footer from Admin > Customization; teams such as Infrastructure / Cloud decide who sees which items. |
-| **Deployment** | OVA appliance (AlmaLinux 9, built with Packer, OVF properties for network and passwords), Linux installer (AlmaLinux/RHEL/Rocky 9, Ubuntu 24.04) or Windows Server. |
+| **Look and feel** | Light / dark mode (per browser). Footer: *Designed by @pablitocli · Community Version*. |
+| **Deployment** | Windows installer (`packaging/windows/Install-Portal.ps1`: scheduled task, permissions, certificate, firewall), OVA appliance (AlmaLinux 9, built with Packer, OVF properties for network and passwords), Linux installer (AlmaLinux/RHEL/Rocky 9, Ubuntu 24.04) or Windows Server. |
 
 <table><tr>
 <td><img src="docs/screenshots/request-form.png" alt="Request form"></td>
@@ -44,7 +47,7 @@ Build the OVA with Packer ([docs/ova.md](docs/ova.md)), deploy it from the vSphe
 ### Option 2 — Linux (AlmaLinux / RHEL / Rocky 9, Ubuntu 24.04)
 
 ```bash
-tar xzf self-service-portal-1.2.0.tar.gz && cd self-service-portal-1.2.0
+tar xzf self-service-portal-<version>-linux.tar.gz && cd self-service-portal
 sudo ./packaging/linux/install.sh --hostname-cert portal.example.com
 ```
 
@@ -53,16 +56,19 @@ firewall rules. Offline (air-gapped) installs are supported. See [docs/installat
 
 ### Option 3 — Windows Server
 
+Extract `self-service-portal-<version>-windows.zip`, then in an elevated PowerShell 7 console (MSI edition, 7.6 LTS recommended; not 7.7, see the guide):
+
 ```powershell
-pwsh -File .\tools\Install-PortalPrerequisites.ps1     # once, elevated
-pwsh -File .\Start-Portal.ps1
+pwsh -File .\self-service-portal\packaging\windows\Install-Portal.ps1 -ServiceAccount 'CORP\svc-ssp' -CertificateThumbprint <thumbprint>
 ```
 
-See [docs/installation-windows.md](docs/installation-windows.md) for TLS, the service account and running as a service.
+Installs to `C:\SelfServicePortal`: modules, session secret, folder permissions for the service account, endpoint,
+a scheduled task that starts at boot and restarts on failure, and the firewall rule. It prints the initial `admin`
+password once. See [docs/installation-windows.md](docs/installation-windows.md).
 
 ### First sign-in
 
-Sign in with `admin` / `ChangeMe-2026!`. The portal makes you change the password and enrol an authenticator app,
+Sign in with `admin` and the password printed by the Windows installer (Linux / OVA: the one you set, or `ChangeMe-2026!`). The portal makes you change the password and enrol an authenticator app,
 then:
 
 1. **Admin > Identity** — add your Active Directory or OpenLDAP directory and test it.
@@ -97,6 +103,7 @@ pre-deployment checklist — is in [docs/requirements.md](docs/requirements.md).
 | Local accounts, Active Directory, OpenLDAP | [Identity](docs/identity.md) |
 | Security model and hardening checklist | [Security](docs/security.md) |
 | Credential vault | [Vault](docs/vault.md) |
+| Migration waves (Veeam + VMware Tools) | [Migration](docs/migration.md) |
 | Adding services: items, inputs, handlers | [Catalog authoring](docs/catalog-authoring.md) |
 | REST API | [API](docs/api.md) |
 | Backup, upgrades, logs, monitoring, troubleshooting | [Operations](docs/operations.md) |
@@ -121,8 +128,8 @@ docs/                     documentation
 ## Testing
 
 ```powershell
-pwsh -File ./tests/Invoke-SmokeTest.ps1      # engine, security, workflow (~220 checks)
-pwsh -File ./tests/Invoke-HandlerTests.ps1   # every catalog item + handlers against PowerCLI / cloud / Aria stubs (~480 checks)
+pwsh -File ./tests/Invoke-SmokeTest.ps1      # engine, security, workflow (~260 checks)
+pwsh -File ./tests/Invoke-HandlerTests.ps1   # every catalog item + handlers against PowerCLI / cloud / Aria stubs (~600 checks)
 ```
 
 The smoke test runs offline checks — catalog, roles and teams, workflow and runner, vault, password policy, lockout, sessions,
@@ -131,7 +138,7 @@ configured. CI runs them on Linux and Windows ([.github/workflows/ci.yml](.githu
 
 ## Status
 
-Version 1.2.0. The engine, UI, identity layer (verified against OpenLDAP over LDAPS and StartTLS) and vault are
+Version 1.4.0. The engine, UI, identity layer (verified against OpenLDAP over LDAPS and StartTLS) and vault are
 covered by automated tests; integration with production vCenter, Active Directory and cloud tenants must be validated
 in your environment — start with a lab site. Planned work is in the [roadmap](docs/roadmap.md).
 
@@ -139,7 +146,7 @@ in your environment — start with a lab site. Planned work is in the [roadmap](
 
 | Version | Where | Status |
 |---|---|---|
-| 1.2.x | [`main`](../../tree/main) | Current |
+| 1.6.x | [`main`](../../tree/main) | Current |
 | 1.0.x | [`release/1.0`](../../tree/release/1.0) | Previous version, kept for reference and existing installations |
 
 Every release (tag `vX.Y.Z`) has its packaged download on the [Releases](../../releases) page; see

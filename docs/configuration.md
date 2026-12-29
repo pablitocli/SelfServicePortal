@@ -229,32 +229,35 @@ The `keyfile` and `dpapi` providers create the key on first use (`dpapi`: `data/
 
 One entry per vCenter. Managed in Admin > vCenter connections (requires `connections.manage`, i.e. Admin). Live.
 
+Normally created with **Connect a vCenter** (address + service account only): the portal stores the credential in the vault, runs `automation/Invoke-VCenterDiscovery.ps1` and fills the keys marked *discovered* below, then enables the site. **Re-discover** fills only values that are empty, a `TBD-` placeholder, the creation default, or still equal to the value the previous discovery set (`discovery.applied`); values changed by hand are kept and reported. Aria Operations is discovered the same way from endpoint + account. See [installation-windows.md](installation-windows.md#131-first-connection-vcenter-discovery).
+
 | Key | Type | Default (new site) | Meaning |
 |---|---|---|---|
 | `code` | string | - | 2-8 upper-case letters/digits; the value of the `Site` input |
-| `name` | string | code | Display name |
-| `enabled` | boolean | `false` | Offered in forms, refreshed by the inventory timer, usable by jobs |
+| `name` | string | code | Display name. *Discovered*: the datacenter name when the vCenter has one, else the vCenter short host name (a name entered by the user is kept). |
+| `enabled` | boolean | `false` | Offered in forms, refreshed by the inventory timer, usable by jobs. Set to `true` by a successful *Connect a vCenter*. |
 | `vcenter` | string | - | vCenter host name or IP |
 | `credential.type` | string | `Vault` | `Vault` (portal vault); legacy `SecretManagement` (`vault`, `secret` keys; Microsoft.PowerShell.SecretManagement vault registered for the service account, see `tools/Register-PortalCredential.ps1`) or `CliXml` (`path`; DPAPI file, Windows only, migrated to the vault at start-up). |
 | `credential.id` | string | `vcenter-<code>` | Vault entry id (`UsernamePassword`, system scope). Saving a service account in Admin creates / updates it. |
 | `invalidCertificateAction` | string | `Ignore` | PowerCLI certificate policy: `Ignore`, `Warn`, `Fail` (the API also accepts `Prompt`, which is not useful in unattended jobs). |
 | `useSystemProxy` | boolean | not set (`false`) | PowerCLI uses `NoProxy` unless `true`. Not exposed in the Admin page. |
-| `defaults.workloadClusters` | object | `{ App: "", DB: "" }` | Workload to cluster mapping used by the build items (the requester picks App / DB, never a cluster). Saving it also rewrites `allowedClusters`. |
-| `defaults.allowedClusters` | string[] | derived | Clusters offered by `clusters` lookups |
-| `defaults.vmFolder` | string | `Portal-Provisioned` | Stored and shown in Admin; **not used** by the shipped handlers or lookups (requesters pick the folder from the inventory). |
-| `defaults.dnsDomain` | string | `""` | DNS domain for Linux guest customization |
-| `defaults.dnsServers` | string[] | `[]` | DNS servers used when the request does not specify any |
-| `defaults.minDatastoreFreePercent` | number | `15` (handlers fall back to 10 when unset) | Free-space floor checked before cloning or adding a disk |
-| `defaults.portgroupFilter` | string (regex) | `.*` | Port groups offered by `portgroups` lookups |
-| `catalogValues` | object | declared keys with their `TBD-` defaults | Per-site values that catalog items read as `@site:<key>` (templates, customization specs, media paths). Only keys declared in `catalog.siteValues` are accepted. Edited in Admin > vCenter connections > Catalog values. |
+| `defaults.workloadClusters` | object | `{ App: "", DB: "" }` | Workload to cluster mapping used by the build items (the requester picks App / DB, never a cluster). Saving it also rewrites `allowedClusters` (unless `allowedClusters` is sent too). *Discovered*: first cluster whose name contains APP / WEB / COMPUTE / WORKLOAD, DB = first containing DB / SQL / ORACLE; otherwise the first non-management cluster for both. |
+| `defaults.allowedClusters` | string[] | derived | Clusters offered by `clusters` lookups. *Discovered*: all clusters. Editable in Advanced settings; the workload clusters are always included. |
+| `defaults.vmFolder` | string | `Portal-Provisioned` | Stored and shown in Admin; **not used** by the shipped handlers or lookups (requesters pick the folder from the inventory). *Discovered*: an existing VM folder named like *portal*, *provision* or *self-service*; otherwise `Portal-Provisioned` is suggested (the portal never creates it). |
+| `defaults.dnsDomain` | string | `""` | DNS domain for Linux guest customization. *Discovered*: most common DNS domain of the ESXi hosts, else derived from the host / vCenter FQDN. |
+| `defaults.dnsServers` | string[] | `[]` | DNS servers used when the request does not specify any. *Discovered*: the DNS servers of the ESXi hosts, most used first (max. 4). |
+| `defaults.minDatastoreFreePercent` | number | `15` (handlers fall back to 10 when unset) | Free-space floor checked before cloning or adding a disk. 0-90; set to 15 by a discovery only when missing. |
+| `defaults.portgroupFilter` | string (regex) | `.*` | Port groups offered by `portgroups` lookups. Validated as a regular expression; set to `.*` by a discovery only when missing. |
+| `catalogValues` | object | declared keys with their `TBD-` defaults | Per-site values that catalog items read as `@site:<key>` (templates, customization specs, media paths). Only keys declared in `catalog.siteValues` are accepted. Edited in Admin > vCenter connections > Catalog values. *Discovered*: keys containing `template` get the best template of the matching OS (guest id / name, words of the label such as the version), keys ending in `CustomizationSpec` the persistent customization specification of that OS type; other keys (e.g. media paths) are left as they are. |
 | `aria.enabled` | boolean | `false` | Use the Aria Operations / VCF Operations instance of this site (troubleshooting, evidence, reports). Needs `aria.endpoint`. |
 | `aria.endpoint` | string | `""` | Host name (FQDN or IP, optional `:port`) of Aria Operations; `https://` and paths are stripped. |
-| `aria.authSource` | string | `local` | `local` or the name of the authentication source configured in Aria (AD, vIDM). |
+| `aria.authSource` | string | `local` | `local` or the name of the authentication source configured in Aria (AD, vIDM). *Discovered*: `local` for an account without domain, else the source whose name or properties match the UPN / NetBIOS domain (or the only directory source). |
 | `aria.credential` | object | `{ type: Vault, id: aria-<code> }` | Vault entry (UsernamePassword, system scope) created when the account is saved in Admin. |
-| `aria.invalidCertificateAction` | string | `Ignore` | `Ignore` (accept self-signed) or `Fail` (require a trusted CA). |
+| `aria.invalidCertificateAction` | string | `Ignore` | `Ignore` (accept self-signed) or `Fail` (require a trusted CA). *Discovered*: `Fail` when the certificate is trusted by the portal server, else `Ignore` (with a warning). |
 | `aria.useSystemProxy` | boolean | `false` | Reach Aria through the system proxy instead of directly. |
 | `aria.objectUrlTemplate` | string | `""` | Optional `https://...` link to an object in the Aria UI; `{endpoint}` and `{id}` (resource id) are replaced. Empty = Aria home page. |
-| `aria.reports[]` | array of `{ id, name, subject[] }` | `[]` | Report definitions offered in request forms (lookup `ariaReports`). Filled from *Test Aria and sync reports* in Admin. |
+| `aria.reports[]` | array of `{ id, name, subject[] }` | `[]` | Report definitions offered in request forms (lookup `ariaReports`). Filled from *Test Aria and sync reports* in Admin. *Discovered*: the definitions whose subject is VirtualMachine, HostSystem or ClusterComputeResource. |
+| `discovery` | object | not set | Written by the discoveries: `vcenterAt`, `ariaAt` (timestamps) and `applied` (`{ "<setting path>": value }`, the values the last discovery set; a setting still equal to its applied value is updated by the next *Re-discover*, any other value is a manual edit and is kept). The raw results are in `data/inventory/<SITE>.discovery.json` and `<SITE>.aria.discovery.json`. |
 
 ### 3.12 `clouds`
 
@@ -437,6 +440,7 @@ Settings used by the operational catalog items (added in 1.1.0; upgrades add the
 | `orphanedDisks.topItems` | `20` | Orphaned VMDK | Size of the "largest items" table |
 | `batchBuild.maxVms` / `pollSeconds` / `stuckMinutes` / `customizationMinutes` | `20` / `30` / `45` / `40` | Windows VM build (batch) | VMs per request, polling interval, no-progress limit per step, guest customization limit |
 | `batchBuild.updateRounds` / `updateRoundMinutes` / `domainJoinAttempts` / `maxBootstrapMinutes` | `3` / `120` / `3` / `300` | Windows VM build (batch) | Windows Update rounds and limit per round, join retries, overall bootstrap limit (keep the item `timeoutMinutes` above it) |
+| `migration.*` | see [migration.md](migration.md#4-configuration) | Migration waves | Source / target sites, vault entry ids, Veeam server and job profile, Windows / Linux options. Edited in Admin > Migration. |
 
 Upgrades add any `operations.*` section that is missing, with these defaults, without touching the existing ones.
 

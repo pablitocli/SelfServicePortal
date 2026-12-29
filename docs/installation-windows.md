@@ -2,7 +2,13 @@
 
 This guide installs the Self-Service Portal on Windows Server: PowerShell 7.4, the PowerShell modules, the folder layout and permissions, a dedicated service account, the vault key provider, the session secret, the TLS certificate, running the portal unattended, the firewall rule, upgrades and removal. For Linux use [installation-linux.md](installation-linux.md); for the virtual appliance use [ova.md](ova.md). Check [requirements.md](requirements.md) first.
 
-> The repository ships **no Windows service wrapper**. Section 11 shows how to run the portal with NSSM or with a scheduled task. Those are examples to adapt and test in your environment, not shipped, supported components.
+> **Quick install (1.4.0+):** `packaging/windows/Install-Portal.ps1` does sections 4 to 12 in one run: copy or upgrade to `C:\SelfServicePortal` (configuration, data, logs and edited items kept), modules, session secret, **Modify permission for the service account on config, data, logs and catalog**, endpoint and certificate, initial `admin` password (printed once), scheduled task *SelfServicePortal* (at boot, restart every minute on failure) and firewall rule. Run it from the extracted release in an elevated PowerShell 7.4 console:
+>
+> ```powershell
+> pwsh -File .\packaging\windows\Install-Portal.ps1 -ServiceAccount 'CORP\svc-ssp' -CertificateThumbprint <thumbprint> [-Port 8443] [-InstallRoot D:\SSP]
+> ```
+>
+> Without `-ServiceAccount` the task runs as SYSTEM. Run the tools in `tools\` as the service account or from an elevated console, otherwise they cannot write `data\` and `logs\`. `Uninstall-Portal.ps1` removes the task and the firewall rule (`-RemoveFiles` also deletes the folder). The sections below describe the manual installation.
 
 ## Contents
 
@@ -19,6 +25,7 @@ This guide installs the Self-Service Portal on Windows Server: PowerShell 7.4, t
 11. [Running as a service](#11-running-as-a-service)
 12. [Firewall](#12-firewall)
 13. [First sign-in and checks](#13-first-sign-in-and-checks)
+    - [13.1 First connection: vCenter discovery](#131-first-connection-vcenter-discovery)
 14. [Upgrade](#14-upgrade)
 15. [Uninstall](#15-uninstall)
 16. [Troubleshooting](#16-troubleshooting)
@@ -30,7 +37,7 @@ This guide installs the Self-Service Portal on Windows Server: PowerShell 7.4, t
 | Component | Version |
 |---|---|
 | Windows Server | 2019, 2022, 2025 (Desktop Experience or Server Core), x64 |
-| PowerShell | 7.4 or later |
+| PowerShell | 7.4 or later, **MSI installation** (7.6 LTS recommended; see section 3) |
 | Pode | 2.14.x (2.14.1 is the version pinned by the Linux installer) |
 
 Sizing is the same as on Linux: minimum 2 vCPU / 4 GB / 40 GB, recommended 4 vCPU / 8 GB / 60 GB ([requirements.md](requirements.md#2-sizing)).
@@ -45,14 +52,13 @@ Sizing is the same as on Linux: minimum 2 vCPU / 4 GB / 40 GB, recommended 4 vCP
 
 ## 3. PowerShell 7.4
 
-Install PowerShell 7.4 or later **machine-wide**:
+Install PowerShell 7.4 or later **machine-wide, from the MSI**. Use 7.6 (LTS): download `PowerShell-7.6.x-win-x64.msi` from <https://github.com/PowerShell/PowerShell/releases>.
 
 ```powershell
-# Where winget is available:
-winget install --id Microsoft.PowerShell -e --scope machine
-# Otherwise (e.g. Windows Server 2019, Server Core): the MSI from https://aka.ms/powershell-release?tag=stable
-msiexec.exe /i PowerShell-7.4.x-win-x64.msi /qn ADD_PATH=1 ENABLE_PSREMOTING=0
+msiexec.exe /i PowerShell-7.6.x-win-x64.msi /qn ADD_PATH=1 ENABLE_PSREMOTING=0
 ```
+
+> **Do not use PowerShell 7.7 or `winget` for the portal.** From 7.7 on, PowerShell for Windows ships only as MSIX, which is installed per user under `C:\Program Files\WindowsApps` and cannot be started by Task Scheduler or by a service account. It can stay installed next to the MSI edition.
 
 Verify in a new console: `pwsh -NoProfile -c '$PSVersionTable.PSVersion'`. The default path is `C:\Program Files\PowerShell\7\pwsh.exe`; use that full path in the service definition and in `jobs.pwshPath` (section 10) because a service account's `PATH` may differ from yours.
 
@@ -63,7 +69,7 @@ Verify in a new console: `pwsh -NoProfile -c '$PSVersionTable.PSVersion'`. The d
 From an **elevated** `pwsh` console, install Pode at the tested version first, then the rest with the shipped helper:
 
 ```powershell
-Install-PSResource -Name Pode -Version 2.14.1 -Scope AllUsers -TrustRepository
+Install-PSResource -Name Pode -Version 2.14.1 -Scope AllUsers -TrustRepository -Repository PSGallery
 Set-Location D:\SelfServicePortal            # after extracting the release (section 5)
 .\tools\Install-PortalPrerequisites.ps1      # Pode (skipped, already present), VMware.PowerCLI, AWS.Tools, Az
 # Leave providers out you do not use:
@@ -140,7 +146,7 @@ Grant the account:
 | Read on the TLS certificate's private key | Section 9 (thumbprint mode only) |
 | Read on the vault key file | Section 7 (`keyfile` mode only) |
 
-The account needs no local administrator rights. Pode uses its own socket listener (not HTTP.sys), so no `netsh http add urlacl` reservation is required, also for port 443.
+The account needs no local administrator rights. Pode uses its own socket listener (not HTTP.sys), so no `netsh http add urlacl` reservation is required, also for port 443. (Releases before 1.6.7 stopped at start-up under such an account.)
 
 A classic domain user account works too (set a long random password and exclude it from interactive logon). Directory, vCenter and cloud permissions are not granted to this Windows account: they belong to the service accounts stored in the vault ([requirements.md](requirements.md#8-service-accounts-and-permissions)).
 
@@ -311,10 +317,25 @@ Use the port configured in `portal.port` (8443 by default). Outbound flows are l
 
 1. Browse to `https://<fqdn>/` (or `:8443`). Sign in as `admin` / `ChangeMe-2026!`. The portal forces a password change and, because Admin requires MFA by default, an authenticator enrolment (keep the recovery codes).
 2. Admin > Customization: branding, teams, role mapping. Admin > Identity: directory providers ([identity.md](identity.md)); test them with *Test connection* and *Sign-in simulation*.
-3. Admin > vCenter connections and Cloud connections: service accounts, then *Test connection*. The test runs out-of-process under the service account, so a green result also validates the vault key and the account's network path.
+3. Admin > vCenter connections: *Connect a vCenter* with the address and a service account ([13.1](#131-first-connection-vcenter-discovery)). Cloud connections: service accounts, then *Test connection*. The test runs out-of-process under the service account, so a green result also validates the vault key and the account's network path.
 4. Admin > Catalog: replace the `TBD-...` template and customization specification names in the build items.
 5. Admin > Customization > Policies / Admin > Identity: disable local accounts except a break-glass account.
 6. Check `logs\portal.log` and `logs\pode-errors_*.log`, and that `logs\audit.jsonl` records your actions.
+
+### 13.1 First connection: vCenter discovery
+
+Admin > vCenter connections > **Connect a vCenter** needs only the vCenter address, a service account and its password (site code and display name are optional: the code is proposed from the host name, the name defaults to the datacenter name).
+
+1. The credential is stored in the portal vault (`vcenter-<code>`, system scope), never in the configuration or a log.
+2. `automation/Invoke-VCenterDiscovery.ps1` runs out-of-process under the service account (timeout 3 min) and reads, read-only: vCenter version and build, datacenters, clusters (hosts, HA, DRS), ESXi hosts (version, vmkernel IPs, DNS, NTP), datastores and datastore clusters (free space), standard and distributed port groups (VLAN), VM folders, templates (guest OS), customization specifications and content libraries.
+3. The site is filled and enabled: all clusters allowed, APP / DB clusters by name (`APP`, `WEB`, `COMPUTE` / `DB`, `SQL`, `ORACLE`; otherwise the first non-management cluster for both), VM folder (an existing folder named like *portal* / *provision*, otherwise `Portal-Provisioned` is suggested - create it, the portal never creates folders), DNS domain and servers from the hosts, port group filter `.*`, datastore floor 15 %, and the template / customization specification catalog values by OS. An inventory refresh starts.
+4. The page shows what was discovered and filled. Everything stays editable under **Advanced settings**. When the discovery fails, nothing is kept (site and credential are removed) and you can retry.
+
+**Re-discover** (per site) reads vCenter again and only fills values that are empty, a `TBD-` placeholder or still at the value the previous discovery set; values changed by hand are kept and listed with the discovered value, which you can apply explicitly.
+
+**Aria Operations** (per site, optional): enter the FQDN, an account and its password, then *Connect and discover*. The portal reads the version, picks the authentication source (`local` for an account without domain, otherwise the source matching the UPN / domain), sets certificate validation to `Fail` when the certificate is trusted by the portal server (otherwise `Ignore`, with a warning), offers the report definitions for virtual machines, hosts and clusters, and enables Aria for the site.
+
+Account rights: read-only on the whole vCenter inventory is enough for the discovery; the catalog items need the roles described in [requirements.md](requirements.md).
 
 ## 14. Upgrade
 
@@ -360,6 +381,8 @@ Optionally remove the TLS certificate, the PowerShell modules (`Uninstall-PSReso
 
 | Symptom | Cause / fix |
 |---|---|
+| The portal closes a few seconds after starting: *Must be running with administrator privileges to listen on non-localhost addresses* | Release older than 1.6.7 and a service account that is not an administrator: upgrade. |
+| The task or service cannot start `pwsh.exe`, or it is under `WindowsApps` | MSIX edition of PowerShell: install the MSI (section 3). |
 | `... is not digitally signed` / *Run once?* | Files still blocked: `Unblock-File` the zip before extracting, or `Get-ChildItem D:\SelfServicePortal -Recurse \| Unblock-File`. |
 | `Certificate <thumb> not found in Cert:\LocalMachine\My` | Wrong thumbprint or certificate not imported in the machine store (section 9). |
 | TLS handshake fails although the certificate is present | The service account cannot read the private key (section 9 A). Run once with `-ShowErrors`. |

@@ -26,9 +26,9 @@
   function logout(reason) {
     try { sessionStorage.setItem('ssp-logout-reason', reason || 'signedout'); } catch { /* private mode */ }
     if (channel && reason !== 'remote') channel.postMessage({ type: 'logout', reason });
-    fetch('/api/session/logout', { method: 'POST', credentials: 'same-origin', headers: { 'X-Portal-Request': '1', 'Content-Type': 'application/json' }, body: '{}' })
+    fetch('api/session/logout', { method: 'POST', credentials: 'same-origin', headers: { 'X-Portal-Request': '1', 'Content-Type': 'application/json' }, body: '{}' })
       .catch(() => {}).finally(() => {
-        const f = document.createElement('form'); f.method = 'post'; f.action = '/logout'; document.body.appendChild(f); f.submit();
+        const f = document.createElement('form'); f.method = 'post'; f.action = 'logout'; document.body.appendChild(f); f.submit();
       });
   }
 
@@ -55,7 +55,7 @@
       const submit = async () => {
         const body = { password: document.getElementById('raPw').value, otp: document.getElementById('raOtp').value.trim() };
         try {
-          const r = await rawApi('/api/session/reauth', { method: 'POST', body });
+          const r = await rawApi('api/session/reauth', { method: 'POST', body });
           if (r.next === 'mfa') { document.getElementById('raOtpBox').classList.remove('hidden'); document.getElementById('raOtp').focus(); return; }
           done(true);
         } catch (e) { const b = document.getElementById('raErr'); b.textContent = e.message; b.classList.remove('hidden'); }
@@ -77,7 +77,7 @@
     state.lastActivity = Date.now();
     if (state.me && Date.now() - state.lastServerTouch > 60000) {
       state.lastServerTouch = Date.now();
-      api('/api/session/keepalive', { method: 'POST' }).catch(() => {});
+      api('api/session/keepalive', { method: 'POST' }).catch(() => {});
     }
   }, { passive: true, capture: true }));
   if (channel) channel.onmessage = (m) => {
@@ -102,7 +102,7 @@
             <div class="modal-actions"><button class="btn" id="idleOut">Sign out</button><button class="btn btn-primary" id="idleStay">Stay signed in</button></div>`);
           idleBox.el.querySelector('#idleStay').addEventListener('click', async () => {
             hideIdleWarning();
-            try { await api('/api/session/keepalive', { method: 'POST' }); } catch { /* api() handles expiry */ }
+            try { await api('api/session/keepalive', { method: 'POST' }); } catch { /* api() handles expiry */ }
           });
           idleBox.el.querySelector('#idleOut').addEventListener('click', () => logout('signedout'));
         }
@@ -145,7 +145,7 @@
       break;
     }
     const ct = res.headers.get('content-type') || '';
-    if ((res.redirected && res.url.includes('/login')) || (res.ok && !ct.includes('json')) || (res.status === 401 && !ct.includes('json'))) {
+    if ((res.redirected && res.url.includes('login')) || (res.ok && !ct.includes('json')) || (res.status === 401 && !ct.includes('json'))) {
       logout('expired'); throw new Error('Session expired');
     }
     const data = ct.includes('json') ? await res.json() : {};
@@ -185,23 +185,25 @@
     const [r, id] = parts;
     try {
       switch (r) {
-        case 'item':      setActive('catalog');   return await viewItem(decodeURIComponent(id));
+        case 'item':      setActive('catalog');   return await viewItem(decodeURIComponent(id), parts[2] === 'from' ? decodeURIComponent(parts[3] || '') : '');
         case 'requests':  setActive('requests');  return id ? await viewRequest(id) : await viewRequestList('mine');
         case 'approvals': setActive('approvals'); return await viewRequestList('approvals');
         case 'all':       setActive('all');       return await viewRequestList('all');
         case 'admin':     setActive('admin');     return await viewAdmin(parts.slice(1).map(decodeURIComponent));
         case 'account':   setActive('account');   return await viewAccount();
+        case 'migration': setActive('migration'); return await viewMigration(parts.slice(1).map(decodeURIComponent));
         default:          setActive('catalog');   return await viewCatalog();
       }
     } catch (e) {
       app.innerHTML = `<div class="alert alert-err">${esc(e.message)}</div>`;
     }
   }
-  window.addEventListener('hashchange', route);
+
+  window.addEventListener('hashchange', () => route());
 
   /* ---------------- marketplace ---------------- */
   async function viewCatalog() {
-    const data = await api('/api/catalog');
+    const data = await api('api/catalog');
     state.catalog = data.items || [];
     const cats = ['All', ...new Set(state.catalog.map((i) => i.category))];
     app.innerHTML = `
@@ -244,41 +246,26 @@
   app.addEventListener('keydown', (e) => { const c = e.target.closest('.svc'); if (c && e.key === 'Enter') location.hash = `#/item/${encodeURIComponent(c.dataset.id)}`; });
 
   /* ---------------- request form (rendered from the catalog JSON) ---------------- */
-  async function viewItem(id) {
-    const item = await api(`/api/catalog/${encodeURIComponent(id)}`);
+  /* Form of a catalog item: hidden inputs are not rendered, their values come from opts.fixed (migration steps). */
+  function itemFormHtml(item, presets = {}) {
     const groups = [];
-    item.inputs.forEach((f) => { const g = f.group || 'Details'; let grp = groups.find((x) => x.name === g); if (!grp) groups.push(grp = { name: g, fields: [] }); grp.fields.push(f); });
+    item.inputs.filter((f) => !f.hidden).forEach((f) => { const g = f.group || 'Details'; let grp = groups.find((x) => x.name === g); if (!grp) groups.push(grp = { name: g, fields: [] }); grp.fields.push(f); });
+    const withPreset = (f) => (presets[f.name] !== undefined ? { ...f, default: presets[f.name] } : f);
+    return groups.map((g) => `<section class="card fieldset"><h2 class="section-title">${esc(g.name)}</h2>
+            <div class="fields">${g.fields.map((f) => renderField(withPreset(f))).join('')}</div></section>`).join('');
+  }
 
-    app.innerHTML = `
-      <a class="back" href="#/catalog">&larr; Marketplace</a>
-      <div class="page-head"><div style="display:flex;gap:14px;align-items:center"><div class="svc-icon">${icon(item.icon)}</div>
-        <div><h1>${esc(item.name)}</h1><p>${esc(item.summary)}</p></div></div></div>
-      <div class="two-col">
-        <form id="reqForm" novalidate>
-          <div id="formAlert"></div>
-          ${groups.map((g) => `<section class="card fieldset"><h2 class="section-title">${esc(g.name)}</h2>
-            <div class="fields">${g.fields.map(renderField).join('')}</div></section>`).join('')}
-        </form>
-        <aside class="aside card card-pad stack">
-          <div><h2 class="section-title">About this service</h2><p style="margin:0">${esc(item.description || item.summary)}</p></div>
-          <dl class="kv">
-            <dt>Category</dt><dd>${esc(item.category)}</dd>
-            <dt>Version</dt><dd>${esc(item.version)}</dd>
-            <dt>Owner</dt><dd>${esc(item.owner)}</dd>
-            <dt>Duration</dt><dd>${esc(item.estimatedDuration || '-')}</dd>
-            <dt>Approval</dt><dd>${item.approvalRequired ? '<span class="tag tag-approval">Required</span>' : '<span class="tag tag-auto">Not required</span>'}</dd>
-          </dl>
-          <button class="btn btn-primary" id="submitBtn" type="button" style="width:100%;padding:10px">${item.approvalRequired ? 'Submit for approval' : 'Submit request'}</button>
-        </aside>
-      </div>`;
-
+  async function bindItemForm(item, opts = {}) {
+    const fixed = opts.fixed || {};
+    const presets = opts.presets || {};       // values to start with (lists select them once their options are loaded)
+    item = { ...item, inputs: item.inputs.filter((f) => !f.hidden).map((f) => (presets[f.name] !== undefined && presets[f.name] !== '' ? { ...f, default: presets[f.name] } : f)) };
     const byName = Object.fromEntries(item.inputs.map((f) => [f.name, f]));
     const children = {};
     item.inputs.forEach((f) => (f.source?.dependsOn || []).forEach((p) => (children[p] = children[p] || []).push(f.name)));
     const el = (n) => document.getElementById(`f_${n}`);
 
     const readValues = () => {
-      const v = {};
+      const v = { ...fixed };
       item.inputs.forEach((f) => {
         const wrap = document.getElementById(`w_${f.name}`);
         if (wrap.classList.contains('hidden')) return;
@@ -299,12 +286,12 @@
     async function loadOptions(name) {
       const f = byName[name]; const s = el(name);
       if (!s || (!f.source && f.type !== 'credential')) return;
-      const deps = (f.source && f.source.dependsOn) || [];
+      const deps = ((f.source && f.source.dependsOn) || []).filter((d) => !(d in fixed));
       const values = readValues();
       if (deps.some((d) => !values[d])) { s.innerHTML = `<option value="">Select ${esc(byName[deps.find((d) => !values[d])].label)} first</option>`; s.disabled = true; return; }
       s.disabled = true; s.innerHTML = '<option value="">Loading...</option>';
       try {
-        const res = await api(`/api/catalog/${encodeURIComponent(item.id)}/options/${encodeURIComponent(name)}`, { method: 'POST', body: { values } });
+        const res = await api(`api/catalog/${encodeURIComponent(item.id)}/options/${encodeURIComponent(name)}`, { method: 'POST', body: { values } });
         const opts = res.options || [];
         if (!s.isConnected) return;
         s.innerHTML = `<option value="">${opts.length ? 'Select...' : 'No options available'}</option>` +
@@ -340,7 +327,7 @@
       const t = scanTarget(f);
       if (!t.site || !t.cluster) { btn.disabled = true; info.textContent = 'Select the cluster first.'; return null; }
       try {
-        const st = await api(`/api/storage/scan?itemId=${encodeURIComponent(item.id)}&site=${encodeURIComponent(t.site)}&cluster=${encodeURIComponent(t.cluster)}`, { background: true });
+        const st = await api(`api/storage/scan?itemId=${encodeURIComponent(item.id)}&site=${encodeURIComponent(t.site)}&cluster=${encodeURIComponent(t.cluster)}`, { background: true });
         const last = st.lastRescanAt ? `Last rescan ${fmtDate(st.lastRescanAt)} by ${st.lastRescanBy}.` : 'Never rescanned from the portal.';
         const failed = st.state === 'Failed' && st.error ? ` Last scan failed: ${st.error}` : '';
         if (st.running) { btn.disabled = true; info.textContent = `Scanning... (started by ${st.lockedBy})`; }
@@ -354,7 +341,7 @@
         const btn = ev.currentTarget; btn.disabled = true; setFieldError(f.name, '');
         const t = scanTarget(f);
         try {
-          await api('/api/storage/rescan', { method: 'POST', body: { itemId: item.id, site: t.site, cluster: t.cluster } });
+          await api('api/storage/rescan', { method: 'POST', body: { itemId: item.id, site: t.site, cluster: t.cluster } });
           toast(`Storage rescan started on ${t.cluster}.`);
           for (let i = 0; i < 200; i++) {
             await new Promise((ok) => setTimeout(ok, 3000));
@@ -371,19 +358,57 @@
     }
 
     applyVisibility();
-    for (const f of item.inputs) if ((f.source && !(f.source.dependsOn || []).length) || f.type === 'credential') await loadOptions(f.name);
+    for (const f of item.inputs) if ((f.source && !(f.source.dependsOn || []).filter((d) => !(d in fixed)).length) || f.type === 'credential') await loadOptions(f.name);
+    // Dependent lists whose parent has no value yet: say what to select instead of an endless "Loading...".
+    for (const f of item.inputs) { const e = el(f.name); if (f.source && e && e.disabled && /Loading/.test(e.textContent)) await loadOptions(f.name); }
 
+    const clearErrors = () => item.inputs.forEach((f) => setFieldError(f.name, ''));
+    const showErrors = (fields) => { if (fields) Object.entries(fields).forEach(([k, m]) => setFieldError(k, m)); };
+    return { readValues, setFieldError, clearErrors, showErrors };
+  }
+
+  async function viewItem(id, fromId) {
+    const item = await api(`api/catalog/${encodeURIComponent(id)}`);
+    // "Edit and run again": the form starts with the values of an earlier request (validated again on submit).
+    let presets = {}, from = null;
+    if (fromId) {
+      try { from = await api(`api/requests/${encodeURIComponent(fromId)}`); if (from.itemId === item.id) presets = { ...(from.inputs || {}) }; else from = null; }
+      catch { from = null; }
+    }
+    app.innerHTML = `
+      <a class="back" href="#/catalog">&larr; Marketplace</a>
+      <div class="page-head"><div style="display:flex;gap:14px;align-items:center"><div class="svc-icon">${icon(item.icon)}</div>
+        <div><h1>${esc(item.name)}</h1><p>${esc(item.summary)}</p></div></div></div>
+      <div class="two-col">
+        <form id="reqForm" novalidate>
+          <div id="formAlert">${from ? `<div class="alert alert-info">Values copied from <a href="#/requests/${esc(from.id)}" class="mono">${esc(from.id)}</a> (${esc(STATUS_LABEL[from.status] || from.status)}). Check them before submitting: this creates a new request.</div>` : ''}</div>
+          ${itemFormHtml(item, presets)}
+        </form>
+        <aside class="aside card card-pad stack">
+          <div><h2 class="section-title">About this service</h2><p style="margin:0">${esc(item.description || item.summary)}</p></div>
+          <dl class="kv">
+            <dt>Category</dt><dd>${esc(item.category)}</dd>
+            <dt>Version</dt><dd>${esc(item.version)}</dd>
+            <dt>Owner</dt><dd>${esc(item.owner)}</dd>
+            <dt>Duration</dt><dd>${esc(item.estimatedDuration || '-')}</dd>
+            <dt>Approval</dt><dd>${item.approvalRequired ? '<span class="tag tag-approval">Required</span>' : '<span class="tag tag-auto">Not required</span>'}</dd>
+          </dl>
+          <button class="btn btn-primary" id="submitBtn" type="button" style="width:100%;padding:10px">${item.approvalRequired ? 'Submit for approval' : 'Submit request'}</button>
+        </aside>
+      </div>`;
+
+    const form = await bindItemForm(item, { presets });
     document.getElementById('submitBtn').addEventListener('click', async (ev) => {
       const btn = ev.currentTarget; btn.disabled = true;
-      item.inputs.forEach((f) => setFieldError(f.name, ''));
+      form.clearErrors();
       document.getElementById('formAlert').innerHTML = '';
       try {
-        const res = await api('/api/requests', { method: 'POST', body: { itemId: item.id, inputs: readValues() } });
+        const res = await api('api/requests', { method: 'POST', body: { itemId: item.id, inputs: form.readValues(), copyOf: from ? from.id : undefined } });
         toast(`Request ${res.id} submitted (${STATUS_LABEL[res.status] || res.status}).`);
         location.hash = `#/requests/${res.id}`;
       } catch (e) {
         document.getElementById('formAlert').innerHTML = `<div class="alert alert-err">${esc(e.message)}</div>`;
-        if (e.fields) Object.entries(e.fields).forEach(([k, m]) => setFieldError(k, m));
+        form.showErrors(e.fields);
         const first = document.querySelector('.field.invalid'); if (first) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
         btn.disabled = false;
       }
@@ -421,7 +446,7 @@
     const titles = { mine: ['My requests', 'Everything you have requested through the portal.'],
                      approvals: ['Approvals', 'Requests waiting for your decision. You cannot approve your own requests.'],
                      all: ['All requests', 'Every request across the portal.'] };
-    const data = await api(`/api/requests?scope=${scope}`);
+    const data = await api(`api/requests?scope=${scope}`);
     const rows = data.requests || [];
     app.innerHTML = `
       <div class="page-head"><div><h1>${titles[scope][0]}</h1><p>${titles[scope][1]}</p></div>
@@ -441,7 +466,7 @@
 
   /* ---------------- request detail ---------------- */
   async function viewRequest(id) {
-    const r = await api(`/api/requests/${encodeURIComponent(id)}`);
+    const r = await api(`api/requests/${encodeURIComponent(id)}`);
     const inputs = Object.entries(r.inputs || {});
     const result = r.result ? Object.entries(r.result) : [];
     app.innerHTML = `
@@ -450,18 +475,23 @@
         <div><h1>${esc(r.itemName)} ${r.target ? `&middot; ${esc(r.target)}` : ''}</h1>
           <p class="muted" style="margin:4px 0 0"><span class="mono">${esc(r.id)}</span> &middot; requested by ${esc(r.requester.name)} &middot; ${fmtDate(r.createdAt)}</p></div>
         <div style="display:flex;gap:10px;align-items:center">${pill(r.status)}
-          ${r.canCancel ? '<button class="btn btn-danger btn-sm" id="cancelBtn">Cancel request</button>' : ''}</div>
+          ${r.canCancel ? '<button class="btn btn-danger btn-sm" id="cancelBtn">Cancel request</button>' : ''}
+          ${r.resubmit && r.resubmit.allowed ? `<a class="btn btn-sm" href="#/item/${encodeURIComponent(r.itemId)}/from/${encodeURIComponent(r.id)}" title="Open the form with these values, change what you need, submit as a new request">Edit and run again</a>
+            <button class="btn btn-primary btn-sm" id="resubmitBtn" title="Same values, as a new request (validated and approved again)">Run again</button>` : ''}
+          ${r.resubmit && r.resubmit.waveUrl ? `<a class="btn btn-sm" href="${esc(r.resubmit.waveUrl)}">Open the step in the wave</a>` : ''}</div>
       </div>
       <div class="two-col">
         <div class="stack">
           ${r.canApprove ? `<section class="card card-pad"><h2 class="section-title">Your decision</h2>
             <div class="field wide"><label for="decisionComment">Comment</label><textarea id="decisionComment" placeholder="Required when rejecting"></textarea></div>
             <div class="actions" style="margin-top:12px"><button class="btn btn-ok" id="approveBtn">Approve</button><button class="btn btn-danger" id="rejectBtn">Reject</button></div></section>` : ''}
+          ${r.resubmittedFrom ? `<div class="alert alert-info">Launched again from <a class="mono" href="#/requests/${esc(r.resubmittedFrom.id)}">${esc(r.resubmittedFrom.id)}</a>${r.resubmittedFrom.edited ? ' with edited values' : ' with the same values'}.</div>` : ''}
+          ${(r.resubmittedAs || []).length ? `<div class="alert alert-info">Launched again as ${r.resubmittedAs.map((x) => `<a class="mono" href="#/requests/${esc(x.id)}">${esc(x.id)}</a>`).join(', ')}.</div>` : ''}
           ${r.error ? `<div class="alert alert-err"><b>Failure:</b> ${esc(r.error)}</div>` : ''}
           ${result.length ? `<section class="card card-pad"><h2 class="section-title">Result</h2><dl class="kv">${result.map(([k, v]) =>
             `<dt>${esc(k)}</dt><dd>${Array.isArray(v) ? `<ul style="margin:0;padding-left:18px">${v.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : esc(typeof v === 'object' ? JSON.stringify(v) : v)}</dd>`).join('')}</dl></section>` : ''}
           ${(r.reports || []).length ? `<section class="card card-pad"><h2 class="section-title">Reports</h2><ul class="report-list">${r.reports.map((f) =>
-            `<li><a href="/api/requests/${encodeURIComponent(r.id)}/reports/${encodeURIComponent(f.name)}" target="_blank" rel="noopener">${esc(f.name)}</a>
+            `<li><a href="api/requests/${encodeURIComponent(r.id)}/reports/${encodeURIComponent(f.name)}" target="_blank" rel="noopener">${esc(f.name)}</a>
              <span class="tag">${esc(String(f.type).toUpperCase())}</span> <span class="muted small">${esc(f.sizeKB)} KB</span></li>`).join('')}</ul></section>` : ''}
           <section class="card card-pad"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
             <h2 class="section-title" style="margin:0">Execution log</h2><span class="muted" id="logState"></span></div>
@@ -483,19 +513,29 @@
     const decide = async (action) => {
       const comment = document.getElementById('decisionComment').value.trim();
       if (action === 'reject' && !comment) { toast('A comment is required to reject.'); return; }
-      try { await api(`/api/requests/${id}/${action}`, { method: 'POST', body: { comment } }); toast(`Request ${action === 'approve' ? 'approved' : 'rejected'}.`); refreshApprovalCount(); route(); }
+      try { await api(`api/requests/${id}/${action}`, { method: 'POST', body: { comment } }); toast(`Request ${action === 'approve' ? 'approved' : 'rejected'}.`); refreshApprovalCount(); route(); }
       catch (e) { toast(e.message); }
     };
     document.getElementById('approveBtn')?.addEventListener('click', () => decide('approve'));
     document.getElementById('rejectBtn')?.addEventListener('click', () => decide('reject'));
+    document.getElementById('resubmitBtn')?.addEventListener('click', async (ev) => {
+      const b = ev.currentTarget;
+      if (!window.confirm(`Launch ${r.itemName} again with the same values? A new request is created${r.approval && r.approval.required ? ' and goes through approval again' : ''}.`)) return;
+      b.disabled = true;
+      try {
+        const res = await api(`api/requests/${encodeURIComponent(r.id)}/resubmit`, { method: 'POST' });
+        toast(`Request ${res.id} submitted (${STATUS_LABEL[res.status] || res.status}).`);
+        location.hash = `#/requests/${res.id}`;
+      } catch (e) { b.disabled = false; toast(e.message, 8000); }
+    });
     document.getElementById('cancelBtn')?.addEventListener('click', async () => {
       if (!confirmInline('cancelBtn')) return;
-      try { await api(`/api/requests/${id}/cancel`, { method: 'POST' }); toast('Request cancelled.'); route(); } catch (e) { toast(e.message); }
+      try { await api(`api/requests/${id}/cancel`, { method: 'POST' }); toast('Request cancelled.'); route(); } catch (e) { toast(e.message); }
     });
 
     const started = !['PendingApproval', 'Queued', 'Rejected', 'Cancelled'].includes(r.status);
     const loadLog = async () => {
-      const l = await api(`/api/requests/${encodeURIComponent(id)}/log`);
+      const l = await api(`api/requests/${encodeURIComponent(id)}/log`);
       const box = document.getElementById('log'); if (!box) return;
       const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
       box.innerHTML = l.log ? l.log.split('\n').map((line) => {
@@ -524,7 +564,7 @@
 
   /* ---------------- my account: password, MFA ---------------- */
   async function viewAccount() {
-    state.me = await api('/api/me');
+    state.me = await api('api/me');
     const me = state.me, u = me.user, s = me.session || {};
     const forced = s.mustChangePassword ? 'password' : (s.mfaEnrollRequired ? 'mfa' : null);
     app.innerHTML = `
@@ -562,12 +602,12 @@
     if (pwSave) pwSave.addEventListener('click', async () => {
       const cur = document.getElementById('pwCur').value, n1 = document.getElementById('pwNew').value, n2 = document.getElementById('pwNew2').value;
       if (n1 !== n2) return toast('The new passwords do not match.');
-      try { await api('/api/me/password', { method: 'POST', body: { currentPassword: cur, newPassword: n1 } }); toast('Password changed.'); await afterAccountChange(); }
+      try { await api('api/me/password', { method: 'POST', body: { currentPassword: cur, newPassword: n1 } }); toast('Password changed.'); await afterAccountChange(); }
       catch (e) { toast(e.message, 6000); }
     });
     document.getElementById('mfaStart').addEventListener('click', async () => {
       let en;
-      try { en = await api('/api/me/mfa/begin', { method: 'POST' }); } catch (e) { return toast(e.message); }
+      try { en = await api('api/me/mfa/begin', { method: 'POST' }); } catch (e) { return toast(e.message); }
       const qr = window.qrcode ? (() => { const q = window.qrcode(0, 'M'); q.addData(en.uri); q.make(); return q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); })() : '';
       document.getElementById('mfaBody').innerHTML = `
         <div class="mfa-setup">
@@ -581,7 +621,7 @@
         </div>`;
       document.getElementById('mfaConfirm').addEventListener('click', async () => {
         try {
-          const r = await api('/api/me/mfa/confirm', { method: 'POST', body: { code: document.getElementById('mfaCode').value.trim() } });
+          const r = await api('api/me/mfa/confirm', { method: 'POST', body: { code: document.getElementById('mfaCode').value.trim() } });
           document.getElementById('mfaBody').innerHTML = `
             <div class="alert alert-ok"><b>Multi-factor authentication is on.</b></div>
             <p>Save these one-time recovery codes in a safe place. Each one signs you in once if you lose your phone. They are shown only now.</p>
@@ -594,7 +634,7 @@
   }
 
   async function afterAccountChange() {
-    state.me = await api('/api/me');
+    state.me = await api('api/me');
     applyNav();
     const s = state.me.session;
     if (s.mustChangePassword || s.mfaEnrollRequired) return viewAccount();
@@ -606,8 +646,18 @@
     document.getElementById('userName').textContent = me.user.name;
     document.getElementById('userRoles').textContent = (me.user.assignedRoles && me.user.assignedRoles.length ? me.user.assignedRoles : me.user.roles).join(' · ');
     document.querySelectorAll('#nav [data-role]').forEach((a) => a.classList.toggle('hidden', !hasRole(a.dataset.role)));
+    const ver = document.getElementById('portalVersion');
+    if (ver && me.portal && me.portal.version) ver.textContent = ` \u00b7 v${me.portal.version}`;
+    const migLink = document.querySelector('#nav [data-feature="migration"]');
+    if (migLink) migLink.classList.toggle('hidden', !(me.features && me.features.migration));
     const adminLink = document.querySelector('#nav [data-perm]');
     if (adminLink) adminLink.classList.toggle('hidden', !(me.permissions || []).length);
+  }
+
+  /* ---------------- migration waves (web/assets/migration.js) ---------------- */
+  async function viewMigration(args) {
+    if (!window.PortalMigration) throw new Error('Migration module not loaded.');
+    return window.PortalMigration.view(app, args);
   }
 
   /* ---------------- admin (web/assets/admin.js) ---------------- */
@@ -620,18 +670,18 @@
   async function refreshApprovalCount() {
     if (!hasRole('Approver')) return;
     try {
-      const d = await api('/api/requests?scope=approvals', { background: true });
+      const d = await api('api/requests?scope=approvals', { background: true });
       const n = (d.requests || []).length; const b = document.getElementById('approvalCount');
       b.textContent = n; b.classList.toggle('hidden', n === 0);
     } catch { /* ignore */ }
   }
 
   const can = (perm) => !!state.me && (state.me.permissions || []).includes(perm);
-  window.Portal = { api, esc, toast, fmtDate, pill, icon, hasRole, can, state, route, ICONS, modal, reauthDialog };
+  window.Portal = { api, esc, toast, fmtDate, pill, icon, hasRole, can, state, route, ICONS, modal, reauthDialog, itemFormHtml, bindItemForm, STATUS_LABEL };
 
   (async function init() {
-    try { state.branding = await (await fetch('/api/branding')).json(); window.applyBranding(state.branding); } catch { /* defaults */ }
-    try { state.me = await api('/api/me'); }
+    try { state.branding = await (await fetch('api/branding')).json(); window.applyBranding(state.branding); } catch { /* defaults */ }
+    try { state.me = await api('api/me'); }
     catch (e) { app.innerHTML = `<div class="alert alert-err">${esc(e.message)}</div>`; return; }
     applyNav();
     document.getElementById('signOut').addEventListener('click', () => logout('signedout'));

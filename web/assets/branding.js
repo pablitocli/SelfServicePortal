@@ -12,6 +12,13 @@ window.applyBranding = function applyBranding(b) {
     if (b.logoUrl) { logo.src = b.logoUrl; logo.alt = b.organization || ''; logo.classList.remove('hidden'); }
     else { logo.removeAttribute('src'); logo.classList.add('hidden'); }
   }
+  // Browser tab icon (Admin > Customization); none = the browser default.
+  let icon = document.querySelector('link[rel="icon"]');
+  if (b.faviconUrl) {
+    if (!icon) { icon = document.createElement('link'); icon.rel = 'icon'; document.head.appendChild(icon); }
+    icon.href = b.faviconUrl;
+  } else if (icon && icon.dataset.portal) icon.remove();
+  if (icon) icon.dataset.portal = '1';
   const hex = /^#[0-9a-fA-F]{6}$/;
   const root = document.documentElement.style;
   if (hex.test(b.primaryColor || '')) { root.setProperty('--navy-900', b.primaryColor); root.setProperty('--navy-800', b.primaryColor); }

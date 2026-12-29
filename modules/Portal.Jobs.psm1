@@ -183,6 +183,18 @@ function New-PortalRequest {
 
 #region Workflow actions ------------------------------------------------------------------------------------
 
+function Set-PortalRequestResubmitLink {
+    <# Links a request launched again to its source (both documents) and audits it. #>
+    param([Parameter(Mandatory)] $Source, [Parameter(Mandatory)] $New, [Parameter(Mandatory)] $User, [bool] $Edited)
+    $null = Update-PortalRequest -Id $New.id -Mutate { param($x) $x['resubmittedFrom'] = [ordered]@{ id = $Source.id; status = $Source.status; edited = $Edited } }
+    $null = Update-PortalRequest -Id $Source.id -Mutate {
+        param($x)
+        $list = @(if ($x.Contains('resubmittedAs')) { $x.resubmittedAs } else { @() })
+        $x['resubmittedAs'] = @($list + , [ordered]@{ id = $New.id; by = $User.username; at = (Get-PortalTimestamp); edited = $Edited })
+    }
+    Write-PortalAudit -Actor $User.username -Action 'request.resubmit' -Target $New.id -Details @{ from = $Source.id; edited = $Edited }
+}
+
 function Test-PortalCanApprove {
     param([Parameter(Mandatory)] $Request, [Parameter(Mandatory)] $User)
     if ($Request.status -ne 'PendingApproval') { return $false }
@@ -429,5 +441,5 @@ function Start-PortalInventoryRefresh {
 #endregion
 
 Export-ModuleMember -Function Get-PortalReportDir, Get-PortalRequestReport, New-PortalRequest, Get-PortalRequest, Get-PortalRequestList, ConvertTo-PortalRequestSummary,
-    Update-PortalRequest, Test-PortalCanApprove, Approve-PortalRequest, Deny-PortalRequest, Stop-PortalRequest,
+    Update-PortalRequest, Set-PortalRequestResubmitLink, Test-PortalCanApprove, Approve-PortalRequest, Deny-PortalRequest, Stop-PortalRequest,
     Get-PortalRequestLog, Invoke-PortalJobDispatcher, Get-PortalInventoryStatus, Start-PortalInventoryRefresh, Test-PortalProcessAlive, Start-PortalProcess

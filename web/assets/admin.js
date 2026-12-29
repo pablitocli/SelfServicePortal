@@ -1,5 +1,5 @@
 /* Self-Service Portal - Admin module
-   Tabs (shown per permission): Catalog | Customization | vCenter connections | Cloud connections | Identity | Security |
+   Tabs (shown per permission): Catalog | Customization | vCenter connections | Cloud connections | Migration | Identity | Security |
    Vault | Local users | Audit | Data files (software repository, baselines, backup policies)
    Each tab loads only its own data, so one slow call never blocks the whole page. */
 (() => {
@@ -13,9 +13,9 @@
   const SOURCE_TYPES = ['', 'sites', 'clusters', 'datastores', 'datastoreClusters', 'portgroups', 'templates', 'folders', 'vms', 'hosts', 'vdSwitches', 'storageDevices', 'softwareSets', 'backupPolicies', 'awsSubnets', 'awsInstanceTypes', 'azureSubnets', 'azureVmSizes', 'ariaReports', 'adDirectories', 'adOus'];
   const ICON_KEYS = ['vm', 'windows', 'linux', 'snapshot', 'network', 'storage', 'backup', 'security', 'database', 'cloud', 'generic'];
   const TABS = [['catalog', 'Catalog', ['catalog.manage']], ['datafiles', 'Data files', ['catalog.manage']], ['customization', 'Customization', ['catalog.manage', 'security.manage']],
-                ['vcenters', 'vCenter connections', ['connections.manage']], ['clouds', 'Cloud connections', ['connections.manage']],
+                ['vcenters', 'vCenter connections', ['connections.manage']], ['clouds', 'Cloud connections', ['connections.manage']], ['migration', 'Migration', ['connections.manage']],
                 ['identity', 'Identity', ['security.manage']], ['security', 'Security', ['security.manage']], ['vault', 'Vault', ['vault.manage']],
-                ['users', 'Local users', ['security.manage']], ['audit', 'Audit', ['audit.read']]];
+                ['users', 'Local users', ['security.manage']], ['audit', 'Audit', ['audit.read']], ['portal', 'Portal', ['portal.manage']]];
   const can = (perm) => P().can(perm);
   const allowedTabs = () => TABS.filter(([, , perms]) => perms.some(can));
 
@@ -40,12 +40,14 @@
       if (tab === 'catalog')  return await catalogList(body);
       if (tab === 'vcenters') return await vcenters(body);
       if (tab === 'clouds')   return await clouds(body);
+      if (tab === 'migration') { if (!window.PortalMigration) throw new Error('Migration module not loaded.'); return await window.PortalMigration.adminTab(body); }
       if (tab === 'customization') return await customization(body);
       if (tab === 'users')    return await users(body);
       if (tab === 'identity') return await identity(body);
       if (tab === 'security') return await security(body);
       if (tab === 'vault')    return await vault(body);
       if (tab === 'audit')    return await audit(body);
+      if (tab === 'portal')   return await portalService(body);
       if (tab === 'datafiles') return await dataFiles(body, sub);
       body.innerHTML = '<div class="alert alert-err">Unknown admin page.</div>';
     } catch (e) { body.innerHTML = `<div class="alert alert-err">${esc(e.message)}</div>`; }
@@ -65,7 +67,7 @@
      CATALOG LIST
      ===================================================================================================== */
   async function catalogList(body) {
-    const cat = await P().api('/api/admin/catalog');
+    const cat = await P().api('api/admin/catalog');
     body.innerHTML = `
       <section class="card card-pad">
         <div class="section-bar"><h2 class="section-title" style="margin:0">Catalog items</h2>
@@ -84,7 +86,7 @@
       </section>`;
     body.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
       if (!armed(b, 'Confirm delete')) return;
-      try { await P().api(`/api/admin/catalog/${encodeURIComponent(b.dataset.del)}`, { method: 'DELETE' }); P().toast('Item archived (catalog/_archive).'); catalogList(body); }
+      try { await P().api(`api/admin/catalog/${encodeURIComponent(b.dataset.del)}`, { method: 'DELETE' }); P().toast('Item archived (catalog/_archive).'); catalogList(body); }
       catch (e) { P().toast(e.message); }
     }));
   }
@@ -112,10 +114,10 @@
   }
 
   async function catalogEditor(body, id) {
-    const [sites, handlers] = await Promise.all([P().api('/api/admin/sites'), P().api('/api/admin/handlers')]);
+    const [sites, handlers] = await Promise.all([P().api('api/admin/sites'), P().api('api/admin/handlers')]);
     ed.sites = sites.sites; ed.handlers = handlers.handlers; ed.params = null; ed.errors = [];
     if (id) {
-      const r = await P().api(`/api/admin/catalog/${encodeURIComponent(id)}`);
+      const r = await P().api(`api/admin/catalog/${encodeURIComponent(id)}`);
       ed.draft = r.item; ed.mode = 'update'; ed.file = r.file;
     } else { ed.draft = newDraft(); ed.mode = 'create'; ed.file = null; }
     const d = ed.draft;
@@ -373,7 +375,7 @@
     const item = buildItem();
     const st = document.getElementById('saveState'); st.textContent = mode === 'validate' ? 'Validating...' : 'Saving...';
     try {
-      await P().api('/api/admin/catalog', { method: 'POST', body: { item, mode } });
+      await P().api('api/admin/catalog', { method: 'POST', body: { item, mode } });
       ed.errors = []; showErrors();
       if (mode === 'validate') { st.textContent = 'Valid - ready to save.'; P().toast('Definition is valid.'); return; }
       P().toast(`Catalog item ${item.id} saved${item.enabled ? ' and published' : ' (disabled)'}.`);
@@ -389,7 +391,7 @@
     const handler = ed.draft.execution.handler;
     if (!handler) { P().toast('Enter the script first.'); return; }
     try {
-      const r = await P().api('/api/admin/handlers/inspect', { method: 'POST', body: { handler } });
+      const r = await P().api('api/admin/handlers/inspect', { method: 'POST', body: { handler } });
       const have = new Set([...ed.draft.inputs.map((i) => i.name.toLowerCase()), ...ed.fx.map((f) => f.name.toLowerCase())]);
       const params = r.parameters.filter((p) => p.name !== 'Context');
       out.innerHTML = `<div class="inspect"><div class="muted mono" style="margin-bottom:6px">${esc(r.path)}</div>
@@ -423,9 +425,9 @@
     if (!x.handler) { P().toast('Enter a script name first (e.g. New-MyService.ps1).'); return; }
     const parameters = [...ed.draft.inputs.map((i) => i.name), ...ed.fx.map((f) => f.name)].filter(Boolean);
     try {
-      const r = await P().api('/api/admin/handlers/stub', { method: 'POST', body: { handler: x.handler, parameters, requiresVCenter: x.requiresVCenter !== false } });
+      const r = await P().api('api/admin/handlers/stub', { method: 'POST', body: { handler: x.handler, parameters, requiresVCenter: x.requiresVCenter !== false } });
       P().toast(`Skeleton created: ${r.created}`);
-      const h = await P().api('/api/admin/handlers'); ed.handlers = h.handlers;
+      const h = await P().api('api/admin/handlers'); ed.handlers = h.handlers;
       inspect(body);
     } catch (e) { P().toast(e.message, 6000); }
   }
@@ -434,31 +436,182 @@
      vCENTER CONNECTIONS
      ===================================================================================================== */
   async function vcenters(body) {
-    const [s, inv] = await Promise.all([P().api('/api/admin/sites'), P().api('/api/admin/inventory').catch(() => ({ sites: [] }))]);
+    const [s, inv] = await Promise.all([P().api('api/admin/sites'), P().api('api/admin/inventory').catch(() => ({ sites: [] }))]);
     const invBy = Object.fromEntries((inv.sites || []).map((x) => [x.site, x]));
     siteValueDefs = s.siteValues || [];
     body.innerHTML = `
-      <div class="alert alert-info">Credentials are stored encrypted in the portal vault and are used by every automation job. Leave the password empty to keep the current one. <b>Catalog values</b> are the per-site names the shipped items need (templates, customization specs, media paths); values starting with TBD- block the related items until they are set.</div>
+      <div class="alert alert-info">Connect a vCenter with its address and a service account only: the portal discovers datacenters, clusters, hosts, datastores, port groups, VM folders, templates and DNS, and fills the site. Everything stays editable in <b>Advanced settings</b>; <b>Re-discover</b> never overwrites a value you changed by hand. Credentials are stored encrypted in the portal vault.</div>
+      ${connectCard()}
+      <div id="discNew">${discNew ? newReportCard(discNew) : ''}</div>
       <div class="site-cards wide-cards">${s.sites.map((x) => siteCard(x, invBy[x.code])).join('')}
-        <div class="card card-pad"><h3>Add datacenter / vCenter</h3>
+        <details class="card card-pad" style="align-self:start"><summary class="section-title" style="cursor:pointer">Add a site manually (advanced)</summary>
           <div class="fields" style="margin-top:10px">${fld('Site code', '<input type="text" id="newCode" placeholder="DC3" maxlength="8">')}
           ${fld('vCenter FQDN', '<input type="text" id="newVc" placeholder="vcenter03.corp.example.com">')}</div>
-          <button class="btn btn-sm" id="btnNewSite" style="margin-top:12px">Add site</button></div>
+          <button class="btn btn-sm" id="btnNewSite" style="margin-top:12px">Add site</button></details>
       </div>`;
     body.querySelectorAll('[data-save]').forEach((b) => b.addEventListener('click', () => saveSite(body, b.dataset.save)));
     body.querySelectorAll('[data-test]').forEach((b) => b.addEventListener('click', () => testSite(body, b.dataset.test, b)));
     body.querySelectorAll('[data-ariatest]').forEach((b) => b.addEventListener('click', () => testAria(body, b.dataset.ariatest, b)));
+    body.querySelectorAll('[data-disc]').forEach((b) => b.addEventListener('click', () => rediscover(body, b.dataset.disc, b)));
+    body.querySelectorAll('[data-ariadisc]').forEach((b) => b.addEventListener('click', () => discoverAria(body, b.dataset.ariadisc, b)));
+    wireOverwrite(body);
     body.querySelectorAll('[data-inv]').forEach((b) => b.addEventListener('click', async () => {
       b.disabled = true;
-      try { const r = await P().api('/api/admin/inventory/refresh', { method: 'POST', body: { site: b.dataset.inv } }); P().toast(r.started.length ? `Inventory refresh started: ${r.started.join(', ')}` : 'Refresh already running.'); }
+      try { const r = await P().api('api/admin/inventory/refresh', { method: 'POST', body: { site: b.dataset.inv } }); P().toast(r.started.length ? `Inventory refresh started: ${r.started.join(', ')}` : 'Refresh already running.'); }
       catch (e) { P().toast(e.message); } finally { setTimeout(() => vcenters(body), 1500); }
     }));
     document.getElementById('btnNewSite').addEventListener('click', async () => {
       try {
-        await P().api('/api/admin/sites', { method: 'POST', body: { code: val('newCode'), vcenter: val('newVc'), new: true } });
+        await P().api('api/admin/sites', { method: 'POST', body: { code: val('newCode'), vcenter: val('newVc'), new: true } });
         P().toast('Site added (disabled until you enable it).'); vcenters(body);
       } catch (e) { P().toast(e.message, 6000); }
     });
+    const addr = document.getElementById('cvAddr'), code = document.getElementById('cvCode');
+    addr.addEventListener('input', () => { if (!code.dataset.touched) code.value = siteCodeFrom(addr.value); });
+    code.addEventListener('input', () => { code.dataset.touched = code.value ? '1' : ''; });
+    document.getElementById('btnConnect').addEventListener('click', (e) => connectVCenter(body, e.currentTarget));
+  }
+
+  /* ---------- Connect a vCenter (address + account only) and discovery reports ---------- */
+  let discNew = null;                 // result of the last "Connect a vCenter" (shown above the cards)
+  const discLast = {}, ariaLast = {}; // last Re-discover / Aria discovery per site (kept across re-renders)
+
+  // Same rule as the server (New-PortalSiteCode): vcenter-dal-01.corp -> DAL01, vc01 -> VC01, 10.1.2.3 -> VC3.
+  function siteCodeFrom(address) {
+    const a = (address || '').trim().replace(/^https?:\/\//i, '').replace(/[:/].*$/, '');
+    if (!a) return '';
+    let base;
+    if (/^\d+(\.\d+){3}$/.test(a)) base = 'VC' + a.split('.').pop();
+    else {
+      const label = a.split('.')[0], rest = label.replace(/^(vcenter|vcsa|vcs|vc)/i, '').replace(/[^A-Za-z0-9]/g, '');
+      base = /[A-Za-z]/.test(rest) && rest.length >= 2 ? rest : /^\d+$/.test(rest) ? 'VC' + rest : label.replace(/[^A-Za-z0-9]/g, '');
+    }
+    base = base.toUpperCase().slice(0, 8);
+    return base.length < 2 ? 'VC' + base : base;
+  }
+
+  function connectCard() {
+    return `<div class="card card-pad" style="margin-bottom:16px"><h3>Connect a vCenter</h3>
+      <div class="muted" style="font-size:12.5px;margin-top:4px">Address and account are enough. Use an account with read access to the whole inventory (and the roles the catalog items need).</div>
+      <div class="fields" style="margin-top:12px">
+        ${fld('vCenter address', '<input type="text" id="cvAddr" placeholder="vcenter01.corp.example.com" autocomplete="off">')}
+        ${fld('Account', '<input type="text" id="cvUser" placeholder="svc-portal@vsphere.local" autocomplete="off">')}
+        ${fld('Password', '<input type="password" id="cvPw" autocomplete="new-password">')}
+        ${fld('Site code (optional)', '<input type="text" id="cvCode" maxlength="8" placeholder="from the host name">', '2-8 letters/digits, proposed from the host name. A site that was never connected (e.g. an example site) with this code is taken over.')}
+        ${fld('Display name (optional)', '<input type="text" id="cvName" maxlength="128" placeholder="the datacenter name">')}
+      </div>
+      <div class="actions" style="margin-top:12px"><button class="btn btn-primary btn-sm" id="btnConnect">Connect and discover</button></div></div>`;
+  }
+
+  async function connectVCenter(body, btn) {
+    const payload = { address: val('cvAddr'), username: val('cvUser'), password: document.getElementById('cvPw').value, code: val('cvCode'), name: val('cvName') };
+    if (!payload.address || !payload.username || !payload.password) { P().toast('Enter the vCenter address, the account and its password.'); return; }
+    btn.disabled = true; const t = btn.textContent; btn.textContent = 'Connecting and discovering (up to 3 min)...';
+    try {
+      const r = await P().api('api/admin/sites/discover', { method: 'POST', body: payload });
+      document.getElementById('cvPw').value = '';
+      discNew = r;
+      if (r.ok) { P().toast(`${r.code}: connected, ${r.changes.filter((c) => ['filled', 'updated'].includes(c.action)).length} settings filled.`, 6000); vcenters(body); }
+      else document.getElementById('discNew').innerHTML = newReportCard(r);
+    }
+    catch (e) { document.getElementById('discNew').innerHTML = `<div class="alert alert-err" style="margin-bottom:16px">${esc(e.message)}</div>`; }
+    finally { btn.disabled = false; btn.textContent = t; }
+  }
+
+  async function rediscover(body, code, btn, overwrite) {
+    const payload = {};
+    const qpw = document.getElementById(`s_${code}_qpw`), pw = document.getElementById(`s_${code}_pw`);
+    if (qpw && qpw.value) { payload.username = val(`s_${code}_quser`); payload.password = qpw.value; if (!payload.username) { P().toast('Enter the vCenter account.'); return; } }
+    else if (pw && pw.value) { payload.username = val(`s_${code}_user`); payload.password = pw.value; }
+    if (overwrite) payload.overwrite = overwrite;
+    btn.disabled = true; const t = btn.textContent; btn.textContent = 'Discovering (up to 3 min)...';
+    try {
+      const r = await P().api(`api/admin/sites/${encodeURIComponent(code)}/discover`, { method: 'POST', body: payload });
+      discLast[code] = r;
+      if (discNew && discNew.code === code) discNew = null;
+      if (r.ok) {
+        const n = r.changes.filter((c) => ['filled', 'updated', 'overwritten'].includes(c.action)).length, k = r.changes.filter((c) => c.action === 'kept').length;
+        P().toast(`${code}: ${n} setting(s) updated${k ? `, ${k} manual value(s) kept` : ''}.`, 6000);
+      }
+      vcenters(body);
+    }
+    catch (e) { P().toast(e.message, 6000); btn.disabled = false; btn.textContent = t; }
+  }
+
+  async function discoverAria(body, code, btn, overwrite) {
+    const id = (k) => `s_${code}_${k}`;
+    const payload = { endpoint: val(id('ariaEp')) };
+    const pw = document.getElementById(id('ariaPw')).value;
+    if (pw) { payload.username = val(id('ariaUser')); payload.password = pw; if (!payload.username) { P().toast('Enter the Aria Operations account.'); return; } }
+    if (overwrite) payload.overwrite = overwrite;
+    if (!payload.endpoint) { P().toast('Enter the Aria Operations FQDN.'); return; }
+    btn.disabled = true; const t = btn.textContent; btn.textContent = 'Discovering (up to 2 min)...';
+    try {
+      const r = await P().api(`api/admin/sites/${encodeURIComponent(code)}/aria/discover`, { method: 'POST', body: payload });
+      ariaLast[code] = r;
+      P().toast(r.ok ? `${code}: Aria Operations connected (${r.authSource}), ${r.proposedReports.length} report definition(s) offered.` : `${code}: Aria Operations discovery failed.`, 6000);
+      vcenters(body);
+    }
+    catch (e) { const res = document.getElementById(id('ariaDisc')); if (res) res.innerHTML = `<div class="alert alert-err" style="margin:10px 0 0">${esc(e.message)}</div>`; btn.disabled = false; btn.textContent = t; }
+  }
+
+  const ACTION_LABEL = { filled: ['tag-auto', 'filled'], updated: ['tag-auto', 'updated'], overwritten: ['tag-auto', 'replaced'], unchanged: ['', 'unchanged'], kept: ['tag-approval', 'kept (changed by hand)'], notFound: ['', 'not found'] };
+  function changesTable(r, code, kind) {
+    const rows = (r.changes || []).filter((c) => c.action !== 'unchanged' || kind === 'aria');
+    if (!rows.length) return '<div class="muted" style="font-size:12.5px;margin-top:8px">All settings already match the discovery.</div>';
+    const kept = rows.filter((c) => c.action === 'kept');
+    return `<div class="table-wrap" style="margin-top:10px"><table class="compact"><thead><tr><th>Setting</th><th>Value</th><th>Status</th></tr></thead><tbody>
+      ${rows.map((c) => `<tr><td>${esc(c.label)}</td>
+        <td>${c.action === 'kept' ? `<span class="mono">${esc(c.current || '-')}</span><br><span class="muted">discovered: <span class="mono">${esc(c.discovered)}</span></span>`
+          : c.action === 'notFound' ? `<span class="mono">${esc(c.current || '-')}</span>` : `<span class="mono">${esc(c.discovered)}</span>`}</td>
+        <td>${c.action === 'kept' ? `<label class="toggle"><input type="checkbox" data-ow="${esc(code)}" data-owkind="${kind}" value="${esc(c.field)}"> use discovered</label>` : ''}
+          <span class="tag ${(ACTION_LABEL[c.action] || ['', c.action])[0]}">${esc((ACTION_LABEL[c.action] || ['', c.action])[1])}</span></td></tr>`).join('')}</tbody></table></div>
+      ${kept.length ? `<div style="margin-top:8px"><button type="button" class="btn btn-sm" data-owapply="${esc(code)}" data-owkind="${kind}">Discover again and use the selected values</button></div>` : ''}`;
+  }
+
+  function wireOverwrite(body) {
+    body.querySelectorAll('[data-owapply]').forEach((b) => b.addEventListener('click', () => {
+      const code = b.dataset.owapply, kind = b.dataset.owkind;
+      const sel = [...body.querySelectorAll(`[data-ow="${code}"][data-owkind="${kind}"]:checked`)].map((e) => e.value);
+      if (!sel.length) { P().toast('Select the values to replace.'); return; }
+      if (kind === 'aria') discoverAria(body, code, b, sel); else rediscover(body, code, b, sel);
+    }));
+  }
+
+  const newReportCard = (r) => `<div class="card card-pad" style="margin-bottom:16px"><h3>${r.ok ? 'vCenter connected' : 'Connection failed'}</h3>${discoveryReport(r, r.code)}</div>`;
+
+  function discoveryReport(r, code) {
+    if (!r.ok) return `<div class="alert alert-err" style="margin:12px 0 0">${esc(r.error || 'Discovery failed.')}${r.rolledBack ? '<br>Nothing was saved: correct the address or the account and try again.' : ''}<br><span class="muted">${r.discoveredAt ? P().fmtDate(r.discoveredAt) : ''}</span></div>`;
+    const s = r.summary || {}, n = s.counts || {};
+    const certTip = s.certificateTrusted === true ? '<br>The vCenter certificate is trusted by the portal server: you can set Certificate validation to <b>Fail</b> in Advanced settings.'
+      : s.certificateTrusted === false ? '<br><span class="muted">The vCenter certificate is not trusted by the portal server (Certificate validation stays Ignore).</span>' : '';
+    return `<div class="alert alert-ok" style="margin:12px 0 0"><b>${esc(r.code)}</b> ${esc(r.name || '')} &middot; <b>${esc(s.vcenter || r.vcenter || '')}</b> &middot; vCenter ${esc(s.version || '')} &middot; ${esc(s.user || '')}${s.durationMs != null ? ` &middot; ${s.durationMs} ms` : ''}
+      <br>Datacenters: ${esc((s.datacenters || []).join(', '))} &middot; ESXi ${esc((s.hostVersions || []).join(', ') || '-')}${(s.ntpServers || []).length ? ` &middot; NTP ${esc(s.ntpServers.join(', '))}` : ''}${certTip}
+      ${r.inventoryStarted ? '<br>Inventory refresh started (drop-downs of the request forms).' : ''}</div>
+      <div class="stat-row">${[['Clusters', (s.clusters || []).length], ['Hosts', n.hosts], ['Datastores', n.datastores], ['Datastore clusters', n.datastoreClusters], ['Port groups', (n.distributedPortgroups || 0) + (n.standardPortgroups || 0)], ['VM folders', n.vmFolders], ['Templates', n.templates], ['Customization specs', n.customizationSpecs], ['Content libraries', n.contentLibraries]]
+        .map(([l, v]) => `<div><b>${v ?? 0}</b>${l}</div>`).join('')}</div>
+      ${(s.clusters || []).length ? `<div class="muted" style="font-size:12.5px;margin-top:8px">${s.clusters.map((c) => `${esc(c.name)} (${c.hosts} hosts, HA ${c.ha ? 'on' : 'off'}, DRS ${c.drs ? 'on' : 'off'})`).join(' &middot; ')}</div>` : ''}
+      ${[...(r.notes || []), ...(r.warnings || [])].length ? `<div class="alert alert-warn" style="margin:10px 0 0">${[...(r.notes || []), ...(r.warnings || [])].map(esc).join('<br>')}</div>` : ''}
+      ${changesTable(r, code, 'vc')}`;
+  }
+
+  function ariaReport(r, code) {
+    if (!r.ok) return `<div class="alert alert-err" style="margin:10px 0 0">${esc(r.error || 'Discovery failed.')}<br><span class="muted">${r.discoveredAt ? P().fmtDate(r.discoveredAt) : ''}</span></div>`;
+    return `<div class="alert alert-ok" style="margin:10px 0 0"><b>${esc(r.endpoint)}</b> &middot; ${esc(r.version || 'version n/a')} &middot; ${esc(r.user || '')}
+      <br>Auth source: <b>${esc(r.authSource)}</b> <span class="muted">${esc(r.authSourceReason || '')}</span>
+      <br>Certificate: ${r.certificateTrusted ? 'trusted (validation = Fail)' : 'not trusted (validation = Ignore)'}${r.virtualMachines != null ? ` &middot; ${r.virtualMachines} virtual machines visible` : ''}
+      <br>${r.reportDefinitions} report definitions, ${(r.proposedReports || []).length} for VMs / hosts / clusters offered in the request forms.</div>
+      ${(r.warnings || []).length ? `<div class="alert alert-warn" style="margin:10px 0 0">${r.warnings.map(esc).join('<br>')}</div>` : ''}
+      ${changesTable(r, code, 'aria')}`;
+  }
+
+  function discoveryLine(x) {
+    const l = x.discovery && x.discovery.last;
+    if (!l) return '<span class="muted">Not discovered yet: use Re-discover to fill the settings from vCenter.</span>';
+    if (!l.ok) return `<span style="color:var(--err)">Last discovery failed: ${esc(l.error || '')}</span>`;
+    const n = l.counts || {};
+    return `vCenter ${esc(l.version)} &middot; ${(l.datacenters || []).length} datacenter(s) &middot; ${(l.clusters || []).length} cluster(s) &middot; ${n.hosts} hosts &middot; ${n.datastores} datastores &middot; ${(n.distributedPortgroups || 0) + (n.standardPortgroups || 0)} port groups &middot; ${n.templates} templates
+      <span class="muted">&middot; discovered ${P().fmtDate(l.discoveredAt)}${(x.discovery.fields || []).length ? `, ${x.discovery.fields.length} setting(s) at their discovered value` : ''}</span>`;
   }
 
   let siteValueDefs = [];
@@ -481,7 +634,21 @@
     const wc = x.workloadClusters || {};
     return `<div class="card card-pad">
       <div class="section-bar"><div><h3>${esc(x.code)} <span class="muted" style="font-weight:400">${esc(x.name)}</span></h3></div>
-        ${t ? (t.ok ? '<span class="pill st-Succeeded">Connected</span>' : '<span class="pill st-Failed">Connection failed</span>') : '<span class="pill st-Queued">Not tested</span>'}</div>
+        <div>${x.enabled ? '' : '<span class="pill st-Cancelled">Disabled</span> '}${t ? (t.ok ? '<span class="pill st-Succeeded">Connected</span>' : '<span class="pill st-Failed">Connection failed</span>') : '<span class="pill st-Queued">Not tested</span>'}</div></div>
+      <div style="font-size:13px;margin-top:8px"><span class="mono">${esc(x.vcenter)}</span> &middot; ${discoveryLine(x)}</div>
+      ${c && c.configured ? '' : `<div class="fields" style="margin-top:12px">
+        ${fld('Account', `<input type="text" id="${id('quser')}" value="${esc((c && c.username) || '')}" placeholder="svc-portal@vsphere.local" autocomplete="off">`, 'Only the account is needed: the address is already known. The portal discovers and fills the rest.')}
+        ${fld('Password', `<input type="password" id="${id('qpw')}" autocomplete="new-password">`)}</div>`}
+      <div class="actions" style="margin-top:12px">
+        <button class="btn btn-sm ${c && c.configured ? '' : 'btn-primary'}" data-disc="${esc(x.code)}" title="Reads vCenter; fills only empty values and values still at their discovered value">${c && c.configured ? 'Re-discover' : 'Connect and discover'}</button>
+        <button class="btn btn-sm" data-test="${esc(x.code)}">Test connection</button>
+        <button class="btn btn-sm" data-inv="${esc(x.code)}" ${inv && inv.running ? 'disabled' : ''}>Refresh inventory</button></div>
+      <div id="${id('disc')}">${discLast[x.code] ? discoveryReport(discLast[x.code], x.code) : ''}</div>
+      <div class="conn-result" id="${id('res')}">${t && !discLast[x.code] ? testResult(t) : ''}</div>
+      ${inv ? `<div class="muted" style="font-size:12.5px;margin-top:10px">Inventory: ${inv.collectedAt ? `${P().fmtDate(inv.collectedAt)} (${inv.ageMinutes} min ago)` : 'never collected'}${inv.running ? ' &middot; refreshing...' : ''}
+        ${inv.counts ? ` &middot; ${Object.entries(inv.counts).map(([k, v]) => `${v} ${k}`).join(', ')}` : ''}${inv.lastError ? `<br><span style="color:var(--err)">${esc(inv.lastError)}</span>` : ''}</div>` : ''}
+      <div class="fields" style="margin-top:12px">${ariaQuick(x, id)}</div>
+      <details style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px"><summary class="section-title" style="cursor:pointer;margin:0">Advanced settings</summary>
       <div class="fields" style="margin-top:12px">
         ${fld('vCenter FQDN / IP', `<input type="text" id="${id('vc')}" value="${esc(x.vcenter)}">`)}
         ${fld('Display name', `<input type="text" id="${id('name')}" value="${esc(x.name)}">`)}
@@ -492,7 +659,10 @@
         ${fld('Password', `<input type="password" id="${id('pw')}" placeholder="${c.configured ? 'unchanged' : 'required'}" autocomplete="new-password">`)}
         ${fld('APP cluster', `<input type="text" id="${id('app')}" value="${esc(wc.App || '')}" list="${id('dl')}">`, 'Target for Workload = Application.')}
         ${fld('DB cluster', `<input type="text" id="${id('db')}" value="${esc(wc.DB || '')}" list="${id('dl')}">`, 'Target for Workload = Database.')}
+        ${fld('Allowed clusters (comma)', `<input type="text" id="${id('allowed')}" value="${esc((x.allowedClusters || []).join(', '))}">`, 'Clusters offered by cluster lookups; the APP / DB clusters are always included.')}
         ${fld('VM folder', `<input type="text" id="${id('folder')}" value="${esc(x.vmFolder)}">`)}
+        ${fld('Port group filter (regex)', `<input type="text" id="${id('pgf')}" value="${esc(x.portgroupFilter || '.*')}">`, 'Port groups offered by port group lookups; .* = all.')}
+        ${fld('Minimum datastore free %', `<input type="number" id="${id('minfree')}" value="${esc(x.minDatastoreFreePercent ?? 15)}" min="0" max="90" step="0.5">`, 'Free-space floor checked before cloning or adding a disk.')}
         ${fld('Certificate validation', `<select id="${id('cert')}">${[['Ignore', 'Ignore - accept self-signed / VMCA'], ['Warn', 'Warn - accept and log'], ['Fail', 'Fail - require a trusted CA']].map(([o, l]) => `<option value="${o}" ${x.invalidCertificateAction === o ? 'selected' : ''}>${l}</option>`).join('')}</select>`, 'Use Fail only after the VMCA root CA is trusted on the portal server.')}
         ${fld('DNS domain', `<input type="text" id="${id('dnsd')}" value="${esc(x.dnsDomain)}">`)}
         ${fld('DNS servers (comma)', `<input type="text" id="${id('dns')}" value="${esc((x.dnsServers || []).join(', '))}">`)}
@@ -500,36 +670,40 @@
         ${catalogValueFields(x, id)}
         ${ariaFields(x, id)}
       </div>${clusterList}
-      <div class="actions" style="margin-top:14px">
-        <button class="btn btn-primary btn-sm" data-save="${esc(x.code)}">Save</button>
-        <button class="btn btn-sm" data-test="${esc(x.code)}">Test connection</button>
-        <button class="btn btn-sm" data-inv="${esc(x.code)}" ${inv && inv.running ? 'disabled' : ''}>Refresh inventory</button></div>
-      <div class="conn-result" id="${id('res')}">${t ? testResult(t) : ''}</div>
-      ${inv ? `<div class="muted" style="font-size:12.5px;margin-top:10px">Inventory: ${inv.collectedAt ? `${P().fmtDate(inv.collectedAt)} (${inv.ageMinutes} min ago)` : 'never collected'}${inv.running ? ' &middot; refreshing...' : ''}
-        ${inv.counts ? ` &middot; ${Object.entries(inv.counts).map(([k, v]) => `${v} ${k}`).join(', ')}` : ''}${inv.lastError ? `<br><span style="color:var(--err)">${esc(inv.lastError)}</span>` : ''}</div>` : ''}
+      <div class="actions" style="margin-top:14px"><button class="btn btn-primary btn-sm" data-save="${esc(x.code)}">Save</button></div>
+      </details>
     </div>`;
   }
 
-  // Aria Operations (per site): connection, account (vault) and the report definitions offered in request forms.
+  // Aria Operations (per site). Quick part: endpoint + account + "Connect and discover" (auth source, TLS policy and reports are discovered).
   const ariaDefs = {};
-  function ariaFields(x, id) {
+  function ariaQuick(x, id) {
     const a = x.aria || { credential: {} }, t = a.lastTest, c = a.credential || {};
+    const status = t ? (t.ok ? `<span class="tag tag-auto">connected ${esc(t.version || '')}</span>` : '<span class="tag tag-approval">test failed</span>') : '<span class="muted">not connected</span>';
+    return `<div class="field wide" style="border-top:1px solid var(--line);padding-top:12px;margin-top:4px"><label>Aria Operations ${status}${a.enabled ? ' <span class="tag tag-auto">enabled</span>' : ''}</label>
+        <div class="muted" style="font-size:12.5px">Optional, read-only source for VM troubleshooting, incident evidence and Aria reports. Enter the FQDN and an account (read-only role plus report generation): the version, the authentication source, the certificate trust and the report definitions are discovered.</div></div>
+      ${fld('Aria Operations FQDN', `<input type="text" id="${id('ariaEp')}" value="${esc(a.endpoint || '')}" placeholder="ops01.corp.example.com">`)}
+      ${fld('Account', `<input type="text" id="${id('ariaUser')}" value="${esc(c.username || '')}" placeholder="svc-ops@corp.example.com or admin" autocomplete="off">`, c.configured ? `Stored${c.updatedAt ? ' ' + P().fmtDate(c.updatedAt) : ''} (encrypted)` : 'user@domain selects the matching auth source; a name without domain = local account.')}
+      ${fld('Password', `<input type="password" id="${id('ariaPw')}" placeholder="${c.configured ? 'unchanged' : 'required'}" autocomplete="new-password">`)}
+      <div class="field wide"><div><button type="button" class="btn btn-sm" data-ariadisc="${esc(x.code)}">${a.enabled ? 'Re-discover Aria Operations' : 'Connect and discover'}</button></div>
+        <div id="${id('ariaDisc')}">${ariaLast[x.code] ? ariaReport(ariaLast[x.code], x.code) : ''}</div></div>`;
+  }
+
+  // Aria Operations - advanced part (inside Advanced settings): enabled flag, auth source, TLS, link template, offered reports.
+  function ariaFields(x, id) {
+    const a = x.aria || { credential: {} }, t = a.lastTest;
     const offered = new Set((a.reports || []).map((r) => r.id));
     const defs = (t && t.ok && t.reportDefinitions) ? t.reportDefinitions : (a.reports || []);
     ariaDefs[x.code] = Object.fromEntries(defs.map((d) => [d.id, d]));
-    const status = t ? (t.ok ? `<span class="tag tag-auto">connected ${esc(t.version || '')}</span>` : '<span class="tag tag-approval">test failed</span>') : '<span class="muted">not tested</span>';
-    return `<div class="field wide" style="border-top:1px solid var(--line);padding-top:12px;margin-top:4px"><label>Aria Operations ${status}</label>
-        <div class="muted" style="font-size:12.5px">Read-only source for VM troubleshooting, incident evidence and Aria reports. Use an account with a read-only role plus report generation.</div></div>
+    return `<div class="field wide" style="border-top:1px solid var(--line);padding-top:12px;margin-top:4px"><label>Aria Operations (advanced)</label>
+        <div class="muted" style="font-size:12.5px">Filled by the Aria Operations discovery; change them here if needed.</div></div>
       <div class="field wide"><label class="toggle"><input type="checkbox" id="${id('ariaEn')}" ${a.enabled ? 'checked' : ''}> Use Aria Operations for this site</label></div>
-      ${fld('Aria Operations FQDN', `<input type="text" id="${id('ariaEp')}" value="${esc(a.endpoint || '')}" placeholder="ops01.corp.example.com">`)}
       ${fld('Auth source', `<input type="text" id="${id('ariaAs')}" value="${esc(a.authSource || 'local')}">`, 'local, or the name of the AD / vIDM source configured in Aria.')}
-      ${fld('Account', `<input type="text" id="${id('ariaUser')}" value="${esc(c.username || '')}" autocomplete="off">`, c.configured ? `Stored${c.updatedAt ? ' ' + P().fmtDate(c.updatedAt) : ''} (encrypted)` : '<span style="color:var(--err)">No credential stored</span>')}
-      ${fld('Password', `<input type="password" id="${id('ariaPw')}" placeholder="${c.configured ? 'unchanged' : 'required'}" autocomplete="new-password">`)}
       ${fld('Certificate validation', `<select id="${id('ariaCert')}">${[['Ignore', 'Ignore - accept self-signed'], ['Fail', 'Fail - require a trusted CA']].map(([o, l]) => `<option value="${o}" ${a.invalidCertificateAction === o ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
       ${fld('Object link template (optional)', `<input type="text" id="${id('ariaUrl')}" value="${esc(a.objectUrlTemplate || '')}" placeholder="https://{endpoint}/ui/...{id}">`, 'Link shown in results; {endpoint} and {id} are replaced. Empty = Aria home page.')}
       <div class="field wide"><label>Report definitions offered in the portal</label>
-        ${defs.length ? `<div class="checks">${defs.map((d) => `<label class="toggle"><input type="checkbox" data-ariarep="${esc(x.code)}" value="${esc(d.id)}" ${offered.has(d.id) ? 'checked' : ''}> ${esc(d.name)}${(d.subject || []).length ? ` <span class="muted">${esc(d.subject.join(', '))}</span>` : ''}</label>`).join('')}</div>`
-          : '<div class="muted" style="font-size:12.5px">Run "Test Aria and sync reports" to load the definitions.</div>'}
+        ${defs.length ? `<div class="checks">${defs.map((d) => `<label class="toggle"><input type="checkbox" data-ariarep="${esc(x.code)}" value="${esc(d.id)}" ${offered.has(d.id) ? 'checked' : ''}> ${esc(d.name)}${[].concat(d.subject || []).length ? ` <span class="muted">${esc([].concat(d.subject).join(', '))}</span>` : ''}</label>`).join('')}</div>`
+          : '<div class="muted" style="font-size:12.5px">Run the Aria Operations discovery (or "Test Aria and sync reports") to load the definitions.</div>'}
         <div style="margin-top:8px"><button type="button" class="btn btn-sm" data-ariatest="${esc(x.code)}">Test Aria and sync reports</button></div>
         <div id="${id('ariaRes')}">${t ? ariaResult(t) : ''}</div></div>`;
   }
@@ -543,7 +717,7 @@
   function testResult(t) {
     if (!t.ok) return `<div class="alert alert-err" style="margin:12px 0 0">${esc(t.error)}<br><span class="muted">${P().fmtDate(t.testedAt)}</span></div>`;
     const wc = Object.entries(t.workloadClusters || {}).map(([k, v]) => `${esc(k)} &rarr; <span class="mono">${esc(v.cluster || '-')}</span> ${v.found ? '<span class="tag tag-auto">found</span>' : '<span class="tag tag-approval">not found</span>'}`).join('<br>');
-    return `<div class="alert alert-ok" style="margin:12px 0 0"><b>${esc(t.vcenter)}</b> &middot; vCenter ${esc(t.version)} &middot; ${esc(t.user)} &middot; ${t.durationMs} ms<br>
+    return `<div class="alert alert-ok" style="margin:12px 0 0"><b>${esc(t.vcenter)}</b> &middot; vCenter ${esc(t.version)} &middot; ${esc(t.user)}${t.durationMs != null ? ` &middot; ${t.durationMs} ms` : ''}<br>
       Datacenters: ${esc((t.datacenters || []).join(', '))}<br>Clusters: ${esc((t.clusters || []).join(', '))}${wc ? `<br>${wc}` : ''}
       <br><span class="muted">${P().fmtDate(t.testedAt)}</span></div>`;
   }
@@ -553,7 +727,9 @@
     const payload = {
       code, name: val(id('name')), vcenter: val(id('vc')), enabled: val(id('en')), invalidCertificateAction: val(id('cert')),
       workloadClusters: { App: val(id('app')), DB: val(id('db')) }, vmFolder: val(id('folder')), dnsDomain: val(id('dnsd')),
-      dnsServers: val(id('dns')).split(',').map((x) => x.trim()).filter(Boolean)
+      dnsServers: val(id('dns')).split(',').map((x) => x.trim()).filter(Boolean),
+      allowedClusters: val(id('allowed')).split(',').map((x) => x.trim()).filter(Boolean),
+      portgroupFilter: val(id('pgf')), minDatastoreFreePercent: val(id('minfree'))
     };
     const cvInputs = [...document.querySelectorAll(`[id^="s_${code}_cv_"]`)];
     if (cvInputs.length) payload.catalogValues = Object.fromEntries(cvInputs.map((e) => [e.dataset.cv, e.value.trim()]));
@@ -563,7 +739,7 @@
         enabled: val(id('ariaEn')), endpoint: val(id('ariaEp')), authSource: val(id('ariaAs')) || 'local',
         invalidCertificateAction: val(id('ariaCert')), objectUrlTemplate: val(id('ariaUrl')),
         reports: [...document.querySelectorAll(`[data-ariarep="${code}"]:checked`)].map((e) => {
-          const d = defs[e.value] || { id: e.value, name: e.value, subject: [] }; return { id: d.id, name: d.name, subject: d.subject || [] };
+          const d = defs[e.value] || { id: e.value, name: e.value, subject: [] }; return { id: d.id, name: d.name, subject: [].concat(d.subject || []) };
         })
       };
       const au = val(id('ariaUser')), ap = document.getElementById(id('ariaPw')).value;
@@ -578,7 +754,7 @@
       payload.username = user; payload.password = pw;
     }
     try {
-      await P().api('/api/admin/sites', { method: 'POST', body: payload });
+      await P().api('api/admin/sites', { method: 'POST', body: payload });
       P().toast(`${code} saved${pw ? ' (credential stored)' : ''}.`);
       if (keepOpen) { document.getElementById(id('pw')).value = ''; const ap = document.getElementById(id('ariaPw')); if (ap) ap.value = ''; return true; }
       vcenters(body); return true;
@@ -595,7 +771,7 @@
       if (!ok) { btn.disabled = false; return; }
     }
     btn.disabled = true; const t = btn.textContent; btn.textContent = 'Testing (up to 60 s)...';
-    try { const r = await P().api(`/api/admin/sites/${encodeURIComponent(code)}/test`, { method: 'POST' }); res.innerHTML = testResult(r); if (r.ok) P().toast(`${code}: connected. Inventory refresh started.`); }
+    try { const r = await P().api(`api/admin/sites/${encodeURIComponent(code)}/test`, { method: 'POST' }); res.innerHTML = testResult(r); if (r.ok) P().toast(`${code}: connected. Inventory refresh started.`); }
     catch (e) { res.innerHTML = `<div class="alert alert-err" style="margin:12px 0 0">${esc(e.message)}</div>`; }
     finally { btn.disabled = false; btn.textContent = t; }
   }
@@ -607,7 +783,7 @@
     if (!ok) { btn.disabled = false; return; }
     const t = btn.textContent; btn.textContent = 'Testing (up to 90 s)...';
     try {
-      const r = await P().api(`/api/admin/sites/${encodeURIComponent(code)}/aria/test`, { method: 'POST' });
+      const r = await P().api(`api/admin/sites/${encodeURIComponent(code)}/aria/test`, { method: 'POST' });
       P().toast(r.ok ? `${code}: Aria Operations connected, ${(r.reportDefinitions || []).length} report definitions.` : `${code}: Aria Operations test failed.`, 6000);
       vcenters(body);
     }
@@ -620,7 +796,7 @@
   const cz = { s: null };
 
   async function customization(body) {
-    cz.s = await P().api('/api/admin/settings');
+    cz.s = await P().api('api/admin/settings');
     renderCustomization(body);
   }
 
@@ -645,6 +821,12 @@
             <input type="file" id="bLogoFile" accept="image/png,image/jpeg,image/webp" style="max-width:280px">
             ${b.logoUrl ? '<button type="button" class="btn btn-sm btn-danger" id="bLogoRemove">Remove logo</button>' : ''}
           </div><div class="help">PNG, JPEG or WebP, max 512 KB. Transparent PNG around 280x56 px works best on the header.</div></div>
+        <div class="field wide"><label>Browser icon (favicon)</label>
+          <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+            ${b.faviconUrl ? `<img class="logo-preview" style="width:48px;height:48px" src="${esc(b.faviconUrl)}" alt="browser icon">` : '<span class="muted">Browser default icon.</span>'}
+            <input type="file" id="bFavFile" accept="image/png,image/x-icon,.ico" style="max-width:280px">
+            ${b.faviconUrl ? '<button type="button" class="btn btn-sm btn-danger" id="bFavRemove">Remove icon</button>' : ''}
+          </div><div class="help">Shown in the browser tab, bookmarks and shortcuts. Square PNG (32x32 to 256x256 px) or ICO, max 128 KB.</div></div>
       </div></section>
 
       <section class="card fieldset"><div class="section-bar"><h2 class="section-title" style="margin:0">Teams</h2><button type="button" class="btn btn-sm" id="tAdd">+ Add team</button></div>
@@ -716,7 +898,7 @@
       if (r.branding) cz.s.branding = Object.assign({}, cz.s.branding, r.branding); };
     if (!can('catalog.manage')) {
       document.getElementById('czSave').addEventListener('click', async () => {
-        try { cz.s = await P().api('/api/admin/settings', { method: 'POST', body: readCustomization() }); P().toast('Saved.'); renderCustomization(body); }
+        try { cz.s = await P().api('api/admin/settings', { method: 'POST', body: readCustomization() }); P().toast('Saved.'); renderCustomization(body); }
         catch (e) { P().toast(e.message, 7000); }
       });
       return;
@@ -743,7 +925,7 @@
       rd.onload = async () => {
         try {
           keep();                                   // keep unsaved edits on the page
-          const br = await P().api('/api/admin/settings/logo', { method: 'POST', body: { dataUrl: rd.result } });
+          const br = await P().api('api/admin/settings/logo', { method: 'POST', body: { dataUrl: rd.result } });
           cz.s.branding.logoUrl = br.logoUrl; window.applyBranding(Object.assign({}, br, readCustomization().branding));
           P().toast('Logo updated.'); renderCustomization(body);
         }
@@ -751,14 +933,36 @@
       };
       rd.readAsDataURL(f);
     });
+    const favInput = document.getElementById('bFavFile');
+    favInput.addEventListener('change', () => {
+      const f = favInput.files[0]; if (!f) return;
+      if (f.size > 128 * 1024) { P().toast('The browser icon must be 128 KB or smaller.'); return; }
+      const rd = new FileReader();
+      rd.onload = async () => {
+        try {
+          keep();
+          // Some browsers report .ico files with an empty or generic type: normalise the data URL prefix.
+          const url = /\.ico$/i.test(f.name) ? String(rd.result).replace(/^data:[^;]*;/, 'data:image/x-icon;') : rd.result;
+          const br = await P().api('api/admin/settings/favicon', { method: 'POST', body: { dataUrl: url } });
+          cz.s.branding.faviconUrl = br.faviconUrl; window.applyBranding(Object.assign({}, br, readCustomization().branding));
+          P().toast('Browser icon updated.'); renderCustomization(body);
+        }
+        catch (e) { P().toast(e.message, 6000); }
+      };
+      rd.readAsDataURL(f);
+    });
+    document.getElementById('bFavRemove')?.addEventListener('click', async () => {
+      try { keep(); const br = await P().api('api/admin/settings/favicon', { method: 'POST', body: { dataUrl: '' } }); cz.s.branding.faviconUrl = ''; window.applyBranding(Object.assign({}, br, readCustomization().branding)); P().toast('Browser icon removed.'); renderCustomization(body); }
+      catch (e) { P().toast(e.message); }
+    });
     document.getElementById('bLogoRemove')?.addEventListener('click', async () => {
-      try { keep(); const br = await P().api('/api/admin/settings/logo', { method: 'POST', body: { dataUrl: '' } }); cz.s.branding.logoUrl = ''; window.applyBranding(Object.assign({}, br, readCustomization().branding)); P().toast('Logo removed.'); renderCustomization(body); }
+      try { keep(); const br = await P().api('api/admin/settings/logo', { method: 'POST', body: { dataUrl: '' } }); cz.s.branding.logoUrl = ''; window.applyBranding(Object.assign({}, br, readCustomization().branding)); P().toast('Logo removed.'); renderCustomization(body); }
       catch (e) { P().toast(e.message); }
     });
     document.getElementById('czSave').addEventListener('click', async () => {
       const st = document.getElementById('czState'); st.textContent = 'Saving...';
       try {
-        cz.s = await P().api('/api/admin/settings', { method: 'POST', body: readCustomization() });
+        cz.s = await P().api('api/admin/settings', { method: 'POST', body: readCustomization() });
         window.applyBranding(cz.s.branding);
         const me = P().state.me; if (me) me.teams = (cz.s.teams || []).map((t) => ({ id: t.id, name: t.name }));
         P().toast('Customization saved.'); renderCustomization(body);
@@ -773,7 +977,7 @@
   const splitList = (v) => v.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
 
   async function clouds(body) {
-    const r = await P().api('/api/admin/clouds');
+    const r = await P().api('api/admin/clouds');
     const aws = r.clouds.find((c) => c.provider === 'aws'), az = r.clouds.find((c) => c.provider === 'azure');
     body.innerHTML = `
       <div class="alert alert-info">Cloud Ops items deploy into these landing zones. Secrets are stored encrypted (DPAPI) for the portal service account and never returned to the browser; leave a secret empty to keep the current one.</div>
@@ -867,7 +1071,7 @@
 
   async function saveCloud(body, provider, keepOpen = false) {
     try {
-      await P().api('/api/admin/clouds', { method: 'POST', body: cloudPayload(provider) });
+      await P().api('api/admin/clouds', { method: 'POST', body: cloudPayload(provider) });
       P().toast(`${provider === 'aws' ? 'AWS' : 'Azure'} settings saved.`);
       if (!keepOpen) clouds(body);
       return true;
@@ -879,7 +1083,7 @@
     if (!(await saveCloud(body, provider, true))) { btn.disabled = false; return; }   // test what is on screen
     const t = btn.textContent; btn.textContent = 'Testing (up to 90 s)...';
     const res = document.getElementById(`${provider}_res`);
-    try { const r = await P().api(`/api/admin/clouds/${provider}/test`, { method: 'POST' }); res.innerHTML = cloudResult(r); }
+    try { const r = await P().api(`api/admin/clouds/${provider}/test`, { method: 'POST' }); res.innerHTML = cloudResult(r); }
     catch (e) { res.innerHTML = `<div class="alert alert-err" style="margin:12px 0 0">${esc(e.message)}</div>`; }
     finally { btn.disabled = false; btn.textContent = t; }
   }
@@ -888,7 +1092,7 @@
      LOCAL USERS
      ===================================================================================================== */
   async function users(body, editName) {
-    const r = await P().api('/api/admin/users');
+    const r = await P().api('api/admin/users');
     const editing = editName ? r.users.find((u) => u.username === editName) : null;
     const u = editing || { username: '', displayName: '', email: '', roles: ['Requester'], teams: [], enabled: true, mustChangePassword: true, breakGlass: false };
     body.innerHTML = `
@@ -928,12 +1132,12 @@
     document.getElementById('uCancel')?.addEventListener('click', () => users(body));
     document.getElementById('uMfa')?.addEventListener('click', async (ev) => {
       if (!armed(ev.target, 'Confirm reset')) return;
-      try { await P().api('/api/admin/security/mfa/reset', { method: 'POST', body: { username: `LOCAL\\${editing.username}` } }); P().toast('Authenticator removed; the user enrols again at next sign-in.'); users(body, editing.username); }
+      try { await P().api('api/admin/security/mfa/reset', { method: 'POST', body: { username: `LOCAL\\${editing.username}` } }); P().toast('Authenticator removed; the user enrols again at next sign-in.'); users(body, editing.username); }
       catch (e) { P().toast(e.message, 6000); }
     });
     body.querySelectorAll('[data-udel]').forEach((b) => b.addEventListener('click', async () => {
       if (!armed(b, 'Confirm')) return;
-      try { await P().api(`/api/admin/users/${encodeURIComponent(b.dataset.udel)}`, { method: 'DELETE' }); P().toast('User deleted.'); users(body); }
+      try { await P().api(`api/admin/users/${encodeURIComponent(b.dataset.udel)}`, { method: 'DELETE' }); P().toast('User deleted.'); users(body); }
       catch (e) { P().toast(e.message, 6000); }
     }));
     document.getElementById('uSave').addEventListener('click', async () => {
@@ -944,7 +1148,7 @@
       const payload = { username: val('uName'), displayName: val('uDisp'), email: val('uMail'), roles, teams: checkedValues('uTeams'), enabled: val('uEn'),
                         mustChangePassword: val('uMust'), breakGlass: val('uBg'), new: !editing };
       if (pw) payload.password = pw;
-      try { await P().api('/api/admin/users', { method: 'POST', body: payload }); P().toast(editing ? 'User updated.' : 'User created.'); users(body); }
+      try { await P().api('api/admin/users', { method: 'POST', body: payload }); P().toast(editing ? 'User updated.' : 'User created.'); users(body); }
       catch (e) { P().toast(e.message, 6000); }
     });
   }
@@ -960,7 +1164,7 @@
   };
 
   async function identity(body) {
-    idn.d = await P().api('/api/admin/identity');
+    idn.d = await P().api('api/admin/identity');
     idn.edit = false;
     renderIdentity(body);
   }
@@ -1001,21 +1205,21 @@
     body.querySelectorAll('[data-pedit]').forEach((b) => b.addEventListener('click', () => providerEditor(body, d.providers.find((p) => p.id === b.dataset.pedit))));
     body.querySelectorAll('[data-pdel]').forEach((b) => b.addEventListener('click', async () => {
       if (!armed(b, 'Confirm')) return;
-      try { await P().api(`/api/admin/identity/${encodeURIComponent(b.dataset.pdel)}`, { method: 'DELETE' }); P().toast('Provider deleted.'); identity(body); } catch (e) { P().toast(e.message, 6000); }
+      try { await P().api(`api/admin/identity/${encodeURIComponent(b.dataset.pdel)}`, { method: 'DELETE' }); P().toast('Provider deleted.'); identity(body); } catch (e) { P().toast(e.message, 6000); }
     }));
     body.querySelectorAll('[data-ptest]').forEach((b) => b.addEventListener('click', async () => {
       const out = document.getElementById('pTestOut'); out.innerHTML = '<div class="muted" style="margin-top:10px">Testing...</div>';
-      try { out.innerHTML = stepsHtml(await P().api(`/api/admin/identity/${encodeURIComponent(b.dataset.ptest)}/test`, { method: 'POST', body: {} })); }
+      try { out.innerHTML = stepsHtml(await P().api(`api/admin/identity/${encodeURIComponent(b.dataset.ptest)}/test`, { method: 'POST', body: {} })); }
       catch (e) { out.innerHTML = `<div class="alert alert-err" style="margin-top:10px">${esc(e.message)}</div>`; }
     }));
     document.getElementById('pOpts').addEventListener('click', async () => {
-      try { await P().api('/api/admin/identity/options', { method: 'POST', body: { defaultProvider: val('pDefault'), localUsersEnabled: val('pLocal') } }); P().toast('Options saved.'); identity(body); }
+      try { await P().api('api/admin/identity/options', { method: 'POST', body: { defaultProvider: val('pDefault'), localUsersEnabled: val('pLocal') } }); P().toast('Options saved.'); identity(body); }
       catch (e) { P().toast(e.message, 6000); }
     });
     document.getElementById('simGo').addEventListener('click', async () => {
       const out = document.getElementById('simOut'); out.innerHTML = '<span class="muted">Checking...</span>';
       try {
-        const r = await P().api('/api/admin/identity/simulate', { method: 'POST', body: { username: val('simUser'), password: document.getElementById('simPw').value } });
+        const r = await P().api('api/admin/identity/simulate', { method: 'POST', body: { username: val('simUser'), password: document.getElementById('simPw').value } });
         document.getElementById('simPw').value = '';
         out.innerHTML = r.ok ? `<dl class="kv"><dt>Provider</dt><dd class="mono">${esc(r.provider)}</dd><dt>Portal user</dt><dd class="mono">${esc(r.username)}</dd>
             <dt>Groups</dt><dd><div class="chip-list">${(r.groups || []).map((g) => `<span class="tag">${esc(g)}</span>`).join('') || '-'}</div></dd>
@@ -1074,7 +1278,7 @@
         usernamePrefix: val('xPrefix'), userFilter: val('xUserF'), groupMode: val('xGroupMode'), groupBaseDn: val('xGroupBase'), groupFilter: val('xGroupF'),
         tls: Object.assign({}, x.tls || {}, { verify: val('xVerify'), caFile: val('xCa') }), attributes: x.attributes || {}, timeoutSeconds: x.timeoutSeconds || 10 };
       if (x.allowInsecure) prov.allowInsecure = true;
-      try { await P().api('/api/admin/identity', { method: 'POST', body: { provider: prov, mode: isNew ? 'create' : 'update' } }); P().toast('Provider saved.'); idn.edit = false; identity(body); }
+      try { await P().api('api/admin/identity', { method: 'POST', body: { provider: prov, mode: isNew ? 'create' : 'update' } }); P().toast('Provider saved.'); idn.edit = false; identity(body); }
       catch (e) { P().toast(e.message, 7000); }
     });
     ed2.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1084,7 +1288,7 @@
      SECURITY (session, password, lockout, MFA, admin networks, sessions)
      ===================================================================================================== */
   async function security(body) {
-    const d = await P().api('/api/admin/security');
+    const d = await P().api('api/admin/security');
     const p = d.policy, n = (id, v, min, max) => `<input type="number" id="${id}" value="${esc(v)}" min="${min}" max="${max}">`;
     body.innerHTML = `
       ${(d.breakGlass || []).length ? `<div class="alert alert-warn"><b>Break-glass sign-ins:</b> ${d.breakGlass.map((b) => `${esc(b.actor)} ${P().fmtDate(b.ts)} from ${esc((b.details || {}).ip || '?')}`).join(' &middot; ')}</div>` : ''}
@@ -1147,20 +1351,20 @@
         adminAllowedCidrs: list(val('nAdmin')), trustedProxies: list(val('nProxy')),
         separationOfDuties: { vaultAdminCanApprove: val('sodVault') }
       };
-      try { await P().api('/api/admin/security/policy', { method: 'POST', body: policy }); P().toast('Security policy saved.'); security(body); }
+      try { await P().api('api/admin/security/policy', { method: 'POST', body: policy }); P().toast('Security policy saved.'); security(body); }
       catch (e) { P().toast(e.message, 7000); }
     });
     body.querySelectorAll('[data-rev]').forEach((b) => b.addEventListener('click', async () => {
       if (!armed(b, 'Confirm')) return;
-      try { await P().api('/api/admin/security/sessions/revoke', { method: 'POST', body: { id: b.dataset.rev } }); P().toast('Session ended.'); security(body); } catch (e) { P().toast(e.message); }
+      try { await P().api('api/admin/security/sessions/revoke', { method: 'POST', body: { id: b.dataset.rev } }); P().toast('Session ended.'); security(body); } catch (e) { P().toast(e.message); }
     }));
     body.querySelectorAll('[data-unlock]').forEach((b) => b.addEventListener('click', async () => {
-      try { await P().api('/api/admin/security/lockouts/clear', { method: 'POST', body: { key: b.dataset.unlock } }); P().toast('Unlocked.'); security(body); } catch (e) { P().toast(e.message); }
+      try { await P().api('api/admin/security/lockouts/clear', { method: 'POST', body: { key: b.dataset.unlock } }); P().toast('Unlocked.'); security(body); } catch (e) { P().toast(e.message); }
     }));
     document.getElementById('mfaResetGo').addEventListener('click', async (ev) => {
       if (!val('mfaResetUser')) return;
       if (!armed(ev.target, 'Confirm reset')) return;
-      try { await P().api('/api/admin/security/mfa/reset', { method: 'POST', body: { username: val('mfaResetUser') } }); P().toast('Authenticator reset; sessions of that user were ended.'); } catch (e) { P().toast(e.message); }
+      try { await P().api('api/admin/security/mfa/reset', { method: 'POST', body: { username: val('mfaResetUser') } }); P().toast('Authenticator reset; sessions of that user were ended.'); } catch (e) { P().toast(e.message); }
     });
   }
 
@@ -1171,7 +1375,7 @@
   const VAULT_TYPES = { UsernamePassword: 'Username + password', SshKey: 'SSH private key', ApiToken: 'API token', Certificate: 'Certificate (PFX, base64)', ServicePrincipal: 'Service principal / access key' };
 
   async function vault(body, editId) {
-    vlt.d = await P().api('/api/admin/vault');
+    vlt.d = await P().api('api/admin/vault');
     const d = vlt.d, st = d.status;
     const e = editId ? d.entries.find((x) => x.id === editId) : null;
     const x = e || { id: '', name: '', type: 'UsernamePassword', description: '', username: '', target: '', scope: { system: false, teams: [], items: [] }, tags: [], expiresAt: '' };
@@ -1216,7 +1420,7 @@
     document.getElementById('vCancel')?.addEventListener('click', () => vault(body));
     body.querySelectorAll('[data-vdel]').forEach((b) => b.addEventListener('click', async () => {
       if (!armed(b, 'Confirm')) return;
-      try { await P().api(`/api/admin/vault/${encodeURIComponent(b.dataset.vdel)}`, { method: 'DELETE' }); P().toast('Credential deleted.'); vault(body); } catch (err) { P().toast(err.message, 6000); }
+      try { await P().api(`api/admin/vault/${encodeURIComponent(b.dataset.vdel)}`, { method: 'DELETE' }); P().toast('Credential deleted.'); vault(body); } catch (err) { P().toast(err.message, 6000); }
     }));
     document.getElementById('vSave').addEventListener('click', async () => {
       const payload = { mode: e ? 'update' : 'create', id: val('vId'), name: val('vName'), type: val('vType'), username: val('vUser'), target: val('vTarget'),
@@ -1225,7 +1429,7 @@
       const secret = document.getElementById('vSecret').value;
       if (secret) { payload.secret = secret; payload.passphrase = document.getElementById('vPass').value; }
       try {
-        await P().api('/api/admin/vault', { method: 'POST', body: payload });
+        await P().api('api/admin/vault', { method: 'POST', body: payload });
         document.getElementById('vSecret').value = ''; document.getElementById('vPass').value = '';
         P().toast(e ? 'Credential updated.' : 'Credential stored.'); vault(body);
       } catch (err) { P().toast(err.message, 7000); }
@@ -1233,10 +1437,97 @@
   }
 
   /* =====================================================================================================
+     PORTAL SERVICE (restart / stop)
+     ===================================================================================================== */
+  async function portalService(body) {
+    const d = await P().api('api/admin/portal');
+    const up = d.uptimeMinutes >= 1440 ? `${Math.floor(d.uptimeMinutes / 1440)} d ${Math.floor((d.uptimeMinutes % 1440) / 60)} h` : d.uptimeMinutes >= 60 ? `${Math.floor(d.uptimeMinutes / 60)} h ${d.uptimeMinutes % 60} min` : `${d.uptimeMinutes} min`;
+    const MODE = { systemd: 'systemd service (ssp-portal)', ScheduledTask: 'Windows scheduled task (SelfServicePortal)', console: 'console (started by hand)' };
+    const jobs = d.runningJobs || [];
+    body.innerHTML = `
+      <div class="card card-pad stack">
+        <h2 class="section-title">Portal service</h2>
+        <dl class="kv">
+          <dt>Version</dt><dd>${esc(d.version || '-')}</dd>
+          <dt>Server</dt><dd>${esc(d.host)} &middot; PID ${esc(d.pid)} &middot; PowerShell ${esc(d.powershell)}</dd>
+          <dt>Running as</dt><dd>${esc(MODE[d.mode] || d.mode)}</dd>
+          <dt>Up since</dt><dd>${esc(P().fmtDate(d.startedAt))} (${esc(up)})</dd>
+          <dt>Jobs</dt><dd>${jobs.length ? `<b>${jobs.length} running</b>: ${jobs.map((j) => `<a href="#/requests/${esc(j.id)}">${esc(j.id)}</a>`).join(', ')}` : 'none running'}${d.queuedJobs ? ` &middot; ${esc(d.queuedJobs)} queued` : ''}</dd>
+        </dl>
+        <div class="alert alert-info">Restart reloads the configuration, modules, catalog and web files (for example after copying an update). Everybody signs in again afterwards (sessions are kept in memory).
+          ${d.jobsSurviveRestart ? 'Running jobs keep running in their own processes and are picked up again.' : 'Under systemd the running jobs are ended with the service: wait for them first.'}</div>
+        <div class="row-actions" style="text-align:left">
+          <button class="btn btn-primary" id="svcRestart" type="button">Restart portal</button>
+          <button class="btn btn-danger" id="svcStop" type="button">Stop portal</button></div>
+        <p class="muted small" style="margin:0">After a stop, start it again on the server: <span class="mono">${esc(d.startCommand)}</span></p>
+      </div>
+      <div class="card card-pad stack" style="margin-top:16px">
+        <h2 class="section-title">Portal address</h2>
+        <dl class="kv">
+          <dt>Current URL</dt><dd class="mono">${esc(`${location.origin}${d.basePath || ''}/`)}</dd>
+          <dt>Secret path</dt><dd>${d.basePath ? '<span class="tag tag-auto">on</span> every other URL answers 404' : '<span class="tag tag-approval">off</span> the portal answers on the root path'}</dd>
+          ${d.configuredBasePath !== d.basePath ? `<dt>After restart</dt><dd class="mono"><b>${esc(`${location.origin}${d.configuredBasePath || ''}/`)}</b> <span class="muted">(restart to apply)</span></dd>` : ''}
+        </dl>
+        <div class="help">A secret path hides the portal from scanners and from anyone who only knows the server name. It is not a password: keep the link private, share it only with portal users, and keep MFA on.</div>
+        <div class="fields"><div class="field" id="w_svcBase"><label for="svcBase">Custom path</label><input id="svcBase" type="text" placeholder="/my-secret-path-01" value="${esc(d.configuredBasePath || '')}"><div class="err"></div></div></div>
+        <div class="row-actions" style="text-align:left">
+          <button class="btn" type="button" data-bp="Generate">Generate a new secret path</button>
+          <button class="btn" type="button" data-bp="Custom">Use the custom path</button>
+          ${d.configuredBasePath ? '<button class="btn btn-danger" type="button" data-bp="Root">Remove the secret path</button>' : ''}</div>
+      </div>`;
+    const go = (action) => {
+      const m = P().modal(`<h2>${action === 'restart' ? 'Restart the portal' : 'Stop the portal'}</h2>
+        <p class="muted">${action === 'restart' ? 'The portal is unavailable for a few seconds and every user signs in again.' : `Nobody can use the portal until it is started again on the server (<span class="mono">${esc(d.startCommand)}</span>).`}</p>
+        ${jobs.length ? `<label class="toggle"><input type="checkbox" id="svcForce"> Go on although ${jobs.length} job(s) are running${d.jobsSurviveRestart ? '' : ' (they will be ended)'}</label>` : ''}
+        <div id="svcErr"></div>
+        <div class="row-actions"><button class="btn ${action === 'restart' ? 'btn-primary' : 'btn-danger'}" id="svcGo">${action === 'restart' ? 'Restart' : 'Stop'}</button> <button class="btn" id="svcBack">Cancel</button></div>`);
+      m.el.querySelector('#svcBack').addEventListener('click', () => m.close());
+      m.el.querySelector('#svcGo').addEventListener('click', async (ev) => {
+        ev.currentTarget.disabled = true;
+        const f = m.el.querySelector('#svcForce');
+        try {
+          const r = await P().api(`api/admin/portal/${action}`, { method: 'POST', body: { force: !!(f && f.checked) } });
+          m.close();
+          waitScreen(action, r);
+        } catch (e) { ev.currentTarget.disabled = false; m.el.querySelector('#svcErr').innerHTML = `<div class="alert alert-err">${esc(e.message)}</div>`; }
+      });
+    };
+    body.querySelectorAll('[data-bp]').forEach((btn) => btn.addEventListener('click', async () => {
+      const mode = btn.dataset.bp;
+      try {
+        const nd = await P().api('api/admin/portal/url', { method: 'POST', body: { mode, basePath: document.getElementById('svcBase').value } });
+        await portalService(body);
+        P().toast(`New address after the restart: ${location.origin}${nd.configuredBasePath || ''}/ - copy it before restarting.`, 9000);
+      } catch (e) { const w = document.getElementById('w_svcBase'); if (w) { w.classList.add('invalid'); w.querySelector('.err').textContent = e.message; } else P().toast(e.message); }
+    }));
+    document.getElementById('svcRestart').addEventListener('click', () => go('restart'));
+    document.getElementById('svcStop').addEventListener('click', () => go('stop'));
+  }
+
+  function waitScreen(action, r) {
+    const box = P().modal(`<h2>${action === 'restart' ? 'Restarting the portal' : 'Portal stopped'}</h2><p id="svcState" class="muted">${action === 'restart' ? 'Waiting for the portal to come back...' : `Start it again on the server: <span class="mono">${esc(r.startCommand)}</span>`}</p>`);
+    if (action !== 'restart') return;
+    const t0 = Date.now();
+    let down = false;
+    const tick = async () => {
+      const st = box.el.querySelector('#svcState');
+      try {
+        const res = await fetch(`${location.origin}${r.basePath || ''}/api/branding`, { cache: 'no-store' });
+        if (res.ok && down) { st.textContent = 'The portal is back. Redirecting to the sign-in page...'; setTimeout(() => { location.href = `${location.origin}${r.basePath || ''}/login`; }, 1200); return; }
+        if (!res.ok) down = true;
+      } catch { down = true; }
+      if (Date.now() - t0 > 180000) { st.innerHTML = `The portal did not answer within 3 minutes. Check it on the server (<span class="mono">${esc(r.startCommand)}</span>) and the log in <span class="mono">logs</span>.`; return; }
+      if (!down && Date.now() - t0 > 20000) down = true;   // the restart was quicker than the polling
+      setTimeout(tick, 2000);
+    };
+    setTimeout(tick, 2500);
+  }
+
+  /* =====================================================================================================
      AUDIT
      ===================================================================================================== */
   async function audit(body) {
-    const a = await P().api('/api/admin/audit');
+    const a = await P().api('api/admin/audit');
     body.innerHTML = `<section class="card"><div class="table-wrap"><table><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
       <tbody>${a.entries.slice(0, 200).map((x) => `<tr><td>${P().fmtDate(x.ts)}</td><td>${esc(x.actor)}</td><td class="mono">${esc(x.action)}</td>
         <td class="mono">${x.target && /^REQ-/.test(x.target) ? `<a href="#/requests/${esc(x.target)}">${esc(x.target)}</a>` : esc(x.target || '')}</td>
@@ -1245,7 +1536,7 @@
 
   /* ---------------- data files (software repository, version / hardening baselines, backup policies) ---------------- */
   async function dataFiles(body, sel) {
-    const d = await P().api('/api/admin/datafiles');
+    const d = await P().api('api/admin/datafiles');
     const files = d.files || [];
     const cur = files.find((f) => f.name === sel) || files[0];
     if (!cur) { body.innerHTML = '<div class="card card-pad muted">No data files.</div>'; return; }
@@ -1273,13 +1564,13 @@
     const showErrors = (e) => { const errs = Array.isArray(e) ? e : [e]; msg('alert-err', `<b>The file is not valid.</b><ul style="margin:6px 0 0;padding-left:18px">${errs.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`); };
     document.getElementById('dfValidate').addEventListener('click', async () => {
       try {
-        const r = await P().api(`/api/admin/datafiles/${encodeURIComponent(cur.name)}`, { method: 'POST', body: { json: val('dfJson'), validateOnly: true } });
+        const r = await P().api(`api/admin/datafiles/${encodeURIComponent(cur.name)}`, { method: 'POST', body: { json: val('dfJson'), validateOnly: true } });
         if (r.valid) msg('alert-ok', 'Valid.'); else showErrors(r.errors || []);
       } catch (e) { msg('alert-err', esc(e.message)); }
     });
     document.getElementById('dfSave').addEventListener('click', async () => {
       try {
-        await P().api(`/api/admin/datafiles/${encodeURIComponent(cur.name)}`, { method: 'POST', body: { json: val('dfJson') } });
+        await P().api(`api/admin/datafiles/${encodeURIComponent(cur.name)}`, { method: 'POST', body: { json: val('dfJson') } });
         P().toast(`${cur.title} saved.`); dataFiles(body, cur.name);
       } catch (e) { if (e.fields && e.fields.errors) showErrors(e.fields.errors); else msg('alert-err', esc(e.message)); }
     });

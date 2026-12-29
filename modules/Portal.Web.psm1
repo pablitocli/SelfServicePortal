@@ -97,7 +97,53 @@ function Get-PortalRequestView {
     $view['requiresReauth'] = [bool]($Request.execution.Contains('requireReauth') -and $Request.execution.requireReauth)
     $view['canCancel']  = [bool](@('PendingApproval', 'Queued') -contains $Request.status -and
                                  ($Request.requester.username -eq $User.username -or (Test-PortalRole -User $User -Role 'Admin')))
+    $view['resubmit'] = Get-PortalResubmitState -Request $Request -User $User
     return $view
 }
 
-Export-ModuleMember -Function New-PortalApiError, Invoke-PortalApi, Assert-PortalRequestVisible, Get-PortalRequestView
+function Get-PortalResubmitState {
+    <#
+    .SYNOPSIS Can this request be launched again (same item, same or edited values, as a NEW request)?
+    .OUTPUTS  @{ allowed; reason; itemId; waveUrl }  - a migration step is run again from its wave (gating).
+    #>
+    param([Parameter(Mandatory)] $Request, [Parameter(Mandatory)] $User)
+    $out = [ordered]@{ allowed = $false; reason = ''; itemId = [string]$Request.itemId; waveUrl = '' }
+    if (@('Succeeded', 'Failed', 'Rejected', 'Cancelled') -notcontains [string]$Request.status) { $out.reason = 'The request has not finished.'; return $out }
+    if ($Request.Contains('migration') -and $Request.migration) {
+        $out.reason = 'A migration step is run again from its wave.'
+        $out.waveUrl = "#/migration/$($Request.migration.waveId)/step/$($Request.migration.step)"
+        return $out
+    }
+    if ($Request.requester.username -ne $User.username -and -not (Test-PortalRole -User $User -Role 'Admin')) { $out.reason = 'Only the requester or an Admin can launch it again.'; return $out }
+    $item = Get-PortalCatalogItem -Id ([string]$Request.itemId)
+    if (-not $item -or -not (Test-PortalItemAccess -Item $item -User $User)) { $out.reason = 'The catalog item is no longer available to you.'; return $out }
+    if ($item.Contains('migration') -and [string]$item.migration.step -notlike 'tool-*') { $out.reason = 'A migration step is run again from its wave.'; return $out }
+    $out.allowed = $true
+    return $out
+}
+
+$script:PageCache = @{}
+function Write-PortalPage {
+    <#
+    .SYNOPSIS Serves web/<Name> with <base href="<basePath>/"> so that every relative URL of the UI (api/, assets/,
+              brand/, login) resolves under the secret base path.
+    #>
+    param([Parameter(Mandatory)] [ValidateSet('index.html', 'login.html')] [string] $Name)
+    $bp = Get-PortalBasePath
+    $path = Join-Path (Get-PortalPath -Name Web) $Name
+    # Version stamp of the web files: assets/*.js|css get ?v=<stamp>, so a browser never keeps an old script after an update.
+    $assets = Join-Path (Get-PortalPath -Name Web) 'assets'
+    $stamp = (@(Get-Item -LiteralPath $path) + @(Get-ChildItem -LiteralPath $assets -File -Include *.js, *.css -Recurse) | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum.Ticks
+    $key = "$Name|$bp"
+    if (-not $script:PageCache.ContainsKey($key) -or $script:PageCache[$key].stamp -ne $stamp) {
+        $html = [System.IO.File]::ReadAllText($path)
+        $html = ([regex]'(?i)<head>').Replace($html, "<head>`n  <base href=`"$bp/`">", 1)
+        $html = ([regex]'((?:src|href)="assets/[A-Za-z0-9_./-]+\.(?:js|css))"').Replace($html, "`$1?v=$stamp`"")
+        $script:PageCache[$key] = @{ stamp = $stamp; html = $html }
+    }
+    Set-PodeHeader -Name 'Referrer-Policy' -Value 'no-referrer'     # never leak the secret path to other sites
+    Set-PodeHeader -Name 'Cache-Control' -Value 'no-cache'
+    Write-PodeTextResponse -Value $script:PageCache[$key].html -ContentType 'text/html; charset=utf-8'
+}
+
+Export-ModuleMember -Function New-PortalApiError, Invoke-PortalApi, Assert-PortalRequestVisible, Get-PortalRequestView, Get-PortalResubmitState, Write-PortalPage
