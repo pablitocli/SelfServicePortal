@@ -4,7 +4,7 @@ All notable changes to the Self-Service Portal are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Planned work is tracked in [docs/roadmap.md](docs/roadmap.md).
 
-This branch starts at 3.0.0. The changes of the earlier versions (1.x and 2.0.0) are in the [`main`](https://github.com/pablitocli/SelfServicePortal/blob/main/CHANGELOG.md) and `feature/rca-2.0` branches.
+This branch starts at 3.0.0. The changes of the earlier versions (1.x and 2.0.0) are in the [`main`](https://github.com/pablitocli/SelfServicePortal/blob/main/CHANGELOG.md) branch.
 
 ## [3.0.0] - 2026-12-29
 

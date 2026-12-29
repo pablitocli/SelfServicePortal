@@ -150,7 +150,7 @@ in your environment — start with a lab site. Planned work is in the [roadmap](
 | Version | Where | Status |
 |---|---|---|
 | 3.0.x | this branch, `release/3.0` | New version, with its own history |
-| 1.6.x | [`main`](../../tree/main) | Previous version |
+| 2.0.x | [`main`](../../tree/main) | Previous version |
 | 1.0.x | [`release/1.0`](../../tree/release/1.0) | Kept for reference |
 
 Every release (tag `vX.Y.Z`) has its packaged download on the [Releases](../../releases) page; see
