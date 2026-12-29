@@ -17,6 +17,7 @@ steps never ask for it again.
 5. [Prerequisites](#5-prerequisites)
 6. [Break-glass account sweep](#6-break-glass-account-sweep)
 7. [Files](#7-files)
+8. [Disaster recovery drills](#8-disaster-recovery-drills)
 
 ## 1. How it works
 
@@ -229,3 +230,26 @@ someone else and is kept too. Unreachable VMs are listed, never hidden.
 The handlers were validated offline against PowerCLI, VMware Tools and vault stubs. The Veeam steps have no stub
 tests; the Veeam discovery (mapping, suggestions, auto-fill, credential) is tested against stubs of the Veeam cmdlets
 in `tests/handlers/VeeamDiscovery.Tests.ps1`. Run a first wave in a lab before production.
+
+## 8. Disaster recovery drills
+
+A wave can also be used as a **planned failover drill**: move a group of VMs to the recovery site, check them there and
+bring them back. The team runs it from the portal, with approvals and an audit trail, and does not need accounts in
+vCenter or in the Veeam console.
+
+1. Define a wave with the VMs of the drill and the recovery site as target. Agree a maintenance window: **the source VMs
+   are shut down** by the final sync.
+2. Run steps 2 to 6. *Validate only* shows the plan of every step without changing anything.
+3. Run the final sync and the restore. Use a port group map that leads to the networks of the recovery site.
+4. Run the validation and let the owners of the applications test. The report of each step is the evidence of the drill,
+   and its times show how long the recovery took.
+5. Run *Roll back*: the copies are shut down and the source VMs run again.
+
+Limits:
+
+- It is not an isolated test: production is down from the final sync to the end of the rollback. To test without an
+  outage, use the *VM test clone* item or a Veeam SureBackup virtual lab.
+- It does not cover a real disaster: the final sync needs the source site. If that site is lost, restore from the Veeam
+  console.
+- Changes written in the recovery site during the drill are **not** copied back.
+- The rollback deletes nothing. Remove the copies by hand after the drill, and use a new wave for the next one.
