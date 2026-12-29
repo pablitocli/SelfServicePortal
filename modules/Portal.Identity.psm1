@@ -82,7 +82,7 @@ function Get-PortalIdentityProvider {
         $m['flavor'] = $flavor
         if (-not (Get-IV $m 'usernamePrefix')) {
             $m['usernamePrefix'] = if ($flavor -eq 'ad' -and @(Get-IV $m 'domains' @()).Count) {
-                @(@($m.domains) | Where-Object { $_ -notmatch '\.' } | Select-Object -First 1)[0]
+                @($m.domains) | Where-Object { $_ -notmatch '\.' } | Select-Object -First 1
             } else { $null }
             if (-not $m['usernamePrefix']) { $m['usernamePrefix'] = ([string]$m.id).ToUpperInvariant() }
         }
@@ -243,12 +243,12 @@ function Get-PortalLdapGroups {
             # AD transitive membership (LDAP_MATCHING_RULE_IN_CHAIN).
             $f = '(&(objectClass=group)(member:1.2.840.113556.1.4.1941:={0}))' -f (ConvertTo-PortalLdapFilterValue $dn)
             return @(Get-PortalLdapEntry -Connection $Connection -BaseDn $groupBase -Filter $f -Attributes @('cn') -SizeLimit 1000 |
-                     ForEach-Object { @(Get-PortalLdapValue $_ 'cn')[0] })
+                     ForEach-Object { Get-PortalLdapValue $_ 'cn' | Select-Object -First 1 })
         }
         default {
             $f = ([string]$Provider.groupFilter).Replace('{dn}', (ConvertTo-PortalLdapFilterValue $dn)).Replace('{uid}', (ConvertTo-PortalLdapFilterValue $Uid))
             return @(Get-PortalLdapEntry -Connection $Connection -BaseDn $groupBase -Filter $f -Attributes @('cn') -SizeLimit 1000 |
-                     ForEach-Object { @(Get-PortalLdapValue $_ 'cn')[0] })
+                     ForEach-Object { Get-PortalLdapValue $_ 'cn' | Select-Object -First 1 })
         }
     }
 }
@@ -282,15 +282,17 @@ function Invoke-PortalLdapAuthentication {
             $lookup = $svc
         }
         $a = $Provider.attributes
-        $uid = @(Get-PortalLdapValue $entry $a.username)[0]
+        $uid = Get-PortalLdapValue $entry $a.username | Select-Object -First 1      # not [0]: strict mode fails on an absent attribute
         if (-not $uid) { $uid = $Login }
+        $display = Get-PortalLdapValue $entry $a.displayName | Select-Object -First 1
+        $mail = Get-PortalLdapValue $entry $a.mail | Select-Object -First 1
         $groups = @(Get-PortalLdapGroups -Connection $lookup -Provider $Provider -Entry $entry -Uid $uid | Where-Object { $_ } | Sort-Object -Unique)
         return [ordered]@{
             ok = $true; code = 'ok'; message = $null
             user = [ordered]@{
                 Username = [string]$uid
-                Name     = [string]$(if (@(Get-PortalLdapValue $entry $a.displayName)[0]) { @(Get-PortalLdapValue $entry $a.displayName)[0] } else { $uid })
-                Email    = [string]@(Get-PortalLdapValue $entry $a.mail)[0]
+                Name     = [string]$(if ($display) { $display } else { $uid })
+                Email    = [string]$mail
                 Domain   = [string]$Provider.usernamePrefix
                 Groups   = $groups
                 Provider = [string]$Provider.id
