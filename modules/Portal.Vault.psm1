@@ -248,7 +248,7 @@ function Set-PortalVaultEntry {
 }
 
 function Get-PortalVaultReference {
-    <# Where a vault entry is referenced: sites, clouds, identity providers, catalog items. #>
+    <# Where a vault entry is referenced: sites, clouds, identity providers, AI engines, catalog items. #>
     [CmdletBinding()] param([Parameter(Mandatory)] [string] $Id)
     $cfg = Get-PortalConfig
     foreach ($s in @(Get-VV $cfg 'sites' @())) {
@@ -261,6 +261,8 @@ function Get-PortalVaultReference {
     foreach ($p in @(Get-VV (Get-VV $cfg 'auth' @{}) 'providers' @())) {
         if ((Get-VV $p 'bindCredential') -eq $Id) { "identity:$($p.id)" }
     }
+    $rca = Read-PortalJson -Path (Join-Path (Get-PortalPath -Name Rca) 'settings.json')
+    if ($rca -and (Get-VV $rca 'enabled' $false)) { $k = [string](Get-VV $rca 'engine' ''); $e = Get-VV (Get-VV $rca 'engines' @{}) $k @{}; if ((Get-VV $e 'keyId') -eq $Id -and (Get-VV $e 'auth') -ne 'none') { "rca:$k" } }
     $dir = Get-PortalPath -Name CatalogItems
     if (Test-Path -LiteralPath $dir) {
         foreach ($f in Get-ChildItem -LiteralPath $dir -Filter '*.json' -File) {

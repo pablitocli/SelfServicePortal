@@ -1,0 +1,4 @@
+"Time (UTC)","Object","Category","Type","User","Message"
+"2026-12-01 03:30:05","SQLPRD02","Snapshot","TaskEvent","CONTOSO\svc-veeam","Task: Create virtual machine snapshot"
+"2026-12-01 03:40:52","SQLPRD02","Snapshot","TaskEvent","CONTOSO\svc-veeam","Task: Remove snapshot"
+"2026-12-01 03:15:00","esx07.contoso.lab","Other","UserLoginSessionEvent","CONTOSO\jdoe","User CONTOSO\jdoe@10.20.30.99 logged in"

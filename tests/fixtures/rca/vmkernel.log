@@ -1,0 +1,2 @@
+2026-12-01T03:40:58.120Z Wa(180) vmkwarning: cpu34:2098456)WARNING: ScsiDeviceIO: 1779: Device naa.600a098038314a2b3c4d5e6f70818293 performance has deteriorated. I/O latency increased from average value of 456 microseconds to 118490 microseconds.
+2026-12-01T03:41:02.000Z In(182) vmkernel: cpu1:2097734)Lost access to volume 54f89e21-aaaabbbb-cccc-001122334455 (DS_SQL_01) due to connectivity issues.

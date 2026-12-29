@@ -1,0 +1,247 @@
+{
+  "references": [
+    {
+      "id": "broadcom-323397",
+      "vendor": "VMware by Broadcom",
+      "title": "Snapshot removal stops a virtual machine for long time",
+      "url": "https://knowledge.broadcom.com/external/article/323397",
+      "loginMayBeRequired": true
+    },
+    {
+      "id": "broadcom-444715",
+      "vendor": "VMware by Broadcom",
+      "title": "Database VMs report \"Loss of Disk\" or Guest OS I/O timeouts during backup window",
+      "url": "https://knowledge.broadcom.com/external/article/444715",
+      "loginMayBeRequired": true
+    },
+    {
+      "id": "broadcom-427516",
+      "vendor": "VMware by Broadcom",
+      "title": "Intermittent VM stun or unresponsiveness during Veeam backup operations",
+      "url": "https://knowledge.broadcom.com/external/article/427516",
+      "loginMayBeRequired": true
+    },
+    {
+      "id": "broadcom-326252",
+      "vendor": "VMware by Broadcom",
+      "title": "Troubleshooting a virtual machine that has stopped responding",
+      "url": "https://knowledge.broadcom.com/external/article/326252",
+      "loginMayBeRequired": true
+    },
+    {
+      "id": "broadcom-318712",
+      "vendor": "VMware by Broadcom",
+      "title": "Permanent Device Loss (PDL) and All-Paths-Down (APD) on ESXi host",
+      "url": "https://knowledge.broadcom.com/external/article/318712",
+      "loginMayBeRequired": true
+    },
+    {
+      "id": "broadcom-310620",
+      "vendor": "VMware by Broadcom",
+      "title": "Storage device has entered the All Paths Down (APD) state",
+      "url": "https://knowledge.broadcom.com/external/article/310620",
+      "loginMayBeRequired": true
+    },
+    {
+      "id": "broadcom-318927",
+      "vendor": "VMware by Broadcom",
+      "title": "Device latency with 'performance has deteriorated' messages in ESXi host logs",
+      "url": "https://knowledge.broadcom.com/external/article/318927",
+      "loginMayBeRequired": true
+    },
+    {
+      "id": "broadcom-318897",
+      "vendor": "VMware by Broadcom",
+      "title": "Understanding lost access to volume messages in ESXi",
+      "url": "https://knowledge.broadcom.com/external/article/318897",
+      "loginMayBeRequired": true
+    },
+    {
+      "id": "broadcom-343033",
+      "vendor": "VMware by Broadcom",
+      "title": "Interpreting an ESXi host purple diagnostic screen (PSOD)",
+      "url": "https://knowledge.broadcom.com/external/article/343033",
+      "loginMayBeRequired": true
+    },
+    {
+      "id": "broadcom-372284",
+      "vendor": "VMware by Broadcom",
+      "title": "Purple diagnostic screen referencing Machine Check Exception (MCE)",
+      "url": "https://knowledge.broadcom.com/external/article/372284",
+      "loginMayBeRequired": true
+    },
+    {
+      "id": "broadcom-316525",
+      "vendor": "VMware by Broadcom",
+      "title": "Determining why and which virtual machines were restarted during a vSphere HA failover",
+      "url": "https://knowledge.broadcom.com/external/article/316525",
+      "loginMayBeRequired": true
+    },
+    {
+      "id": "broadcom-324992",
+      "vendor": "VMware by Broadcom",
+      "title": "Determining if your VMware vSphere HA cluster has experienced a host failure",
+      "url": "https://knowledge.broadcom.com/external/article/324992",
+      "loginMayBeRequired": true
+    },
+    {
+      "id": "broadcom-438264",
+      "vendor": "VMware by Broadcom",
+      "title": "vSphere HA Failover Triggered by Sustained Physical NIC Flapping",
+      "url": "https://knowledge.broadcom.com/external/article/438264",
+      "loginMayBeRequired": true
+    },
+    {
+      "id": "broadcom-434160",
+      "vendor": "VMware by Broadcom",
+      "title": "Veeam backup task fails with error \"NFC storage connection is unavailable\"",
+      "url": "https://knowledge.broadcom.com/external/article/434160",
+      "loginMayBeRequired": true
+    },
+    {
+      "id": "broadcom-424240",
+      "vendor": "VMware by Broadcom",
+      "title": "Veeam backup failed with error \"Failed to open VDDK disk\" in vSAN cluster",
+      "url": "https://knowledge.broadcom.com/external/article/424240",
+      "loginMayBeRequired": true
+    },
+    {
+      "id": "ms-cluster-1135",
+      "vendor": "Microsoft",
+      "title": "Troubleshoot cluster issue with Event ID 1135",
+      "url": "https://learn.microsoft.com/windows-server/troubleshoot/troubleshooting-cluster-event-id-1135"
+    },
+    {
+      "id": "ms-cluster-vmware",
+      "vendor": "Microsoft",
+      "title": "Nodes being removed from failover cluster membership on VMware ESX",
+      "url": "https://learn.microsoft.com/troubleshoot/windows-server/high-availability/nodes-failover-cluster-vmware"
+    },
+    {
+      "id": "ms-cluster-events",
+      "vendor": "Microsoft",
+      "title": "Failover Clustering system log events",
+      "url": "https://learn.microsoft.com/windows-server/failover-clustering/system-events"
+    },
+    {
+      "id": "ms-csv-5120",
+      "vendor": "Microsoft",
+      "title": "Event ID 5120 Cluster Shared Volume troubleshooting guidance",
+      "url": "https://learn.microsoft.com/troubleshoot/windows-server/high-availability/event-id-5120-cluster-shared-volume-troubleshooting-guidance"
+    },
+    {
+      "id": "ms-sql-19407",
+      "vendor": "Microsoft",
+      "title": "MSSQLSERVER_19407",
+      "url": "https://learn.microsoft.com/sql/relational-databases/errors-events/mssqlserver-19407-database-engine-error"
+    },
+    {
+      "id": "ms-sql-19421",
+      "vendor": "Microsoft",
+      "title": "MSSQLSERVER_19421",
+      "url": "https://learn.microsoft.com/sql/relational-databases/errors-events/mssqlserver-19421-database-engine-error"
+    },
+    {
+      "id": "ms-sql-lease",
+      "vendor": "Microsoft",
+      "title": "Lease, cluster and health check timeouts for Always On availability groups",
+      "url": "https://learn.microsoft.com/sql/database-engine/availability-groups/windows/availability-group-lease-healthcheck-timeout"
+    },
+    {
+      "id": "ms-sql-ag-failover",
+      "vendor": "Microsoft",
+      "title": "Troubleshoot failover of Always On availability groups",
+      "url": "https://learn.microsoft.com/troubleshoot/sql/database-engine/availability-groups/troubleshooting-availability-group-failover"
+    },
+    {
+      "id": "ms-disk-errors",
+      "vendor": "Microsoft",
+      "title": "Data corruption and disk errors troubleshooting guidance",
+      "url": "https://learn.microsoft.com/troubleshoot/windows-server/backup-and-storage/troubleshoot-data-corruption-and-disk-errors"
+    },
+    {
+      "id": "ms-event-129",
+      "vendor": "Microsoft",
+      "title": "Understanding storage timeouts and Event 129 errors",
+      "url": "https://learn.microsoft.com/archive/blogs/ntdebugging/understanding-storage-timeouts-and-event-129-errors"
+    },
+    {
+      "id": "ms-mpio",
+      "vendor": "Microsoft",
+      "title": "Windows Server MPIO troubleshooting",
+      "url": "https://learn.microsoft.com/troubleshoot/windows-server/backup-and-storage/windows-server-mpio-troubleshooting"
+    },
+    {
+      "id": "ms-event-41",
+      "vendor": "Microsoft",
+      "title": "Advanced troubleshooting for Event ID 41",
+      "url": "https://support.microsoft.com/kb/2028504"
+    },
+    {
+      "id": "ms-event-2004",
+      "vendor": "Microsoft",
+      "title": "Event ID 2004 - Resource Exhaustion Detector",
+      "url": "https://learn.microsoft.com/previous-versions/windows/it-pro/windows-server-2008-r2-and-2008/cc774731(v=ws.10)"
+    },
+    {
+      "id": "veeam-kb1681",
+      "vendor": "Veeam",
+      "title": "vSphere VM loses connection during snapshot removal",
+      "url": "https://www.veeam.com/kb1681"
+    },
+    {
+      "id": "veeam-kb1697",
+      "vendor": "Veeam",
+      "title": "VSS errors related to the 'NTDS' VSS writer",
+      "url": "https://www.veeam.com/kb1697"
+    },
+    {
+      "id": "veeam-kb1377",
+      "vendor": "Veeam",
+      "title": "VSSControl: Failed to freeze guest, wait timeout",
+      "url": "https://www.veeam.com/kb1377"
+    },
+    {
+      "id": "veeam-kb1198",
+      "vendor": "Veeam",
+      "title": "NFC connectivity troubleshooting steps",
+      "url": "https://www.veeam.com/kb1198"
+    },
+    {
+      "id": "veeam-kb4379",
+      "vendor": "Veeam",
+      "title": "Skipping VM processing due to insufficient free disk space on datastore",
+      "url": "https://www.veeam.com/kb4379"
+    },
+    {
+      "id": "veeam-kb1775",
+      "vendor": "Veeam",
+      "title": "Removing stuck VMDK from the Veeam proxy",
+      "url": "https://www.veeam.com/kb1775"
+    },
+    {
+      "id": "veeam-kb1790",
+      "vendor": "Veeam",
+      "title": "Veeam Backup Temporary Snapshot",
+      "url": "https://www.veeam.com/kb1790"
+    },
+    {
+      "id": "ubuntu-kdump",
+      "vendor": "Ubuntu",
+      "title": "Kernel crash dump",
+      "url": "https://documentation.ubuntu.com/server/how-to/software/kernel-crash-dump/"
+    },
+    {
+      "id": "almalinux-errata",
+      "vendor": "AlmaLinux",
+      "title": "AlmaLinux errata",
+      "url": "https://wiki.almalinux.org/documentation/errata"
+    },
+    {
+      "id": "rhel-oom",
+      "vendor": "Red Hat (AlmaLinux is compatible)",
+      "title": "Managing out of memory states",
+      "url": "https://docs.redhat.com/en/documentation/red_hat_enterprise_linux_for_real_time/10/html/optimizing_rhel_for_real_time_for_low_latency_operation/managing-out-of-memory-states"
+    }
+  ]
+}

@@ -202,6 +202,7 @@ Roles are described in [identity.md](identity.md#5-roles-and-teams). `Admin` imp
 | `vault.manage` | `Admin`, `VaultAdmin` | Vault |
 | `connections.manage` | `Admin` | vCenter connections, Cloud connections (and inventory) |
 | `audit.read` | `Admin`, `SecurityAdmin` | Audit |
+| `portal.manage` | `Admin` | Portal (restart, stop, secret path) |
 
 - The UI shows only the tabs the user's permissions allow (`GET /api/me` returns `permissions`). The server enforces every permission independently and returns `403 Insufficient permissions.` otherwise.
 - `GET /api/admin/settings` requires `catalog.manage` or `security.manage`. `POST /api/admin/settings` checks each section: `roleMapping` and `policies` need `security.manage`, everything else needs `catalog.manage`.

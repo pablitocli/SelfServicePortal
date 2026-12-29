@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-29
+
+### Added
+- **Root cause analysis (RCA)**, a new section of the portal. Cases with evidence from vCenter, ESXi, Windows, Failover Cluster, SQL Server, Ubuntu / AlmaLinux and Veeam in one UTC timeline; 29 rules that separate causes from consequences, each with its evidence, and links to the official documentation; the exact read-only command for the evidence that is missing; report in Word and HTML. See [docs/rca.md](docs/rca.md).
+- **AI for RCA, optional and disabled by default** (Admin > RCA). Eight engines, each with its own address, model and credential in the vault: Claude Platform, Claude in Amazon Bedrock and Microsoft Foundry, OpenAI, Azure OpenAI, Google Gemini, Ollama, and any OpenAI-compatible server. Connection test, and the engine in use is shown in the RCA section, in each answer and in the report. Names and addresses are replaced before sending, the user approves the exact text, and events or links that do not exist are removed from the answer.
+- Documentation: how to use a migration wave as a planned [disaster recovery drill](docs/migration.md#8-disaster-recovery-drills), and its limits.
+- Item *Guest events for RCA* (`rca-guest-events`): Windows or Linux events of a VM around an incident, through VMware Tools.
+
+### Fixed
+- **Windows: saving could fail with "Access to the path is denied"** when another process was reading the same file at that moment. Reads no longer block the replacement, and a write waits for the file.
+- **LDAP: accounts without mail or display name could not sign in** ("Index was outside the bounds of the array").
+- **Changing the secret path in Admin > Portal broke the pages until the restart**: they now keep using the path that the running server answers on.
+- A section opened while another one was still loading could be painted over by the first one.
+- Dark theme: light boxes in the catalog editor. The top bar fits with every section visible.
+
 ## [1.6.7] - 2026-12-29
 
 First public release since 1.2.0: it includes everything listed under 1.3.0 to 1.6.6 below, which were not published separately.

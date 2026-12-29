@@ -1,0 +1,634 @@
+{
+  "rules": [
+    {
+      "id": "vmw-snapshot-stun",
+      "title": "VM paused while a snapshot was created or removed (stun)",
+      "role": "cause",
+      "severity": "WARN",
+      "categories": [
+        "cluster",
+        "slow",
+        "backup"
+      ],
+      "sources": [
+        "vcenter",
+        "veeam",
+        "esxi"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "vcenter",
+            "veeam",
+            "esxi"
+          ],
+          "match": "(remov|delet|consolidat|creat)\\w*\\b.{0,60}snapshot|snapshot.{0,60}(remov|delet|consolidat|creat)"
+        }
+      ],
+      "confirm": [
+        {
+          "source": [
+            "windows",
+            "cluster"
+          ],
+          "code": [
+            "1135"
+          ],
+          "match": "removed from the active failover cluster membership|lost communication",
+          "label": "a cluster node was removed",
+          "withinMinutes": 15,
+          "order": "after",
+          "sameSystem": true
+        },
+        {
+          "source": [
+            "sql"
+          ],
+          "code": [
+            "19407",
+            "19419",
+            "19421"
+          ],
+          "match": "lease .*(expired|timeout)|did not receive a process event signal",
+          "label": "the availability group lease expired",
+          "withinMinutes": 15,
+          "order": "after",
+          "sameSystem": true
+        },
+        {
+          "source": [
+            "windows"
+          ],
+          "code": [
+            "129",
+            "153"
+          ],
+          "label": "disk requests timed out in the guest",
+          "withinMinutes": 15,
+          "order": "after",
+          "provider": "^(?!.*(Time-Service|Kernel-Boot|GroupPolicy)).*$",
+          "sameSystem": true
+        },
+        {
+          "source": [
+            "linux"
+          ],
+          "match": "soft lockup|blocked for more than|clocksource",
+          "label": "the Linux guest stalled",
+          "withinMinutes": 15,
+          "order": "after",
+          "sameSystem": true
+        }
+      ],
+      "exclude": [],
+      "weak": true,
+      "explain": "Snapshot operations pause the VM for a moment. With high disk activity or slow storage the pause can last long enough for a cluster or a database to consider the server dead.",
+      "actions": [
+        "Move the backup of cluster nodes to a low activity window and never back up two nodes at the same time.",
+        "Check that no old snapshot was already present before the backup.",
+        "Review the datastore latency during the snapshot removal."
+      ],
+      "ask": [
+        "vcenter",
+        "veeam",
+        "cluster"
+      ],
+      "references": [
+        "broadcom-323397",
+        "broadcom-444715",
+        "broadcom-427516",
+        "veeam-kb1681"
+      ]
+    },
+    {
+      "id": "vmw-vmotion-stun",
+      "title": "VM paused by a vMotion or storage migration",
+      "role": "cause",
+      "severity": "WARN",
+      "categories": [
+        "cluster",
+        "slow"
+      ],
+      "sources": [
+        "vcenter",
+        "esxi"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "vcenter"
+          ],
+          "match": "migrat|vmotion|relocat"
+        }
+      ],
+      "confirm": [
+        {
+          "source": [
+            "windows",
+            "cluster"
+          ],
+          "code": [
+            "1135"
+          ],
+          "match": "removed from the active failover cluster membership|lost communication",
+          "label": "a cluster node was removed",
+          "withinMinutes": 15,
+          "order": "after",
+          "sameSystem": true
+        },
+        {
+          "source": [
+            "sql"
+          ],
+          "code": [
+            "19407",
+            "19419",
+            "19421"
+          ],
+          "match": "lease .*(expired|timeout)|did not receive a process event signal",
+          "label": "the availability group lease expired",
+          "withinMinutes": 15,
+          "order": "after",
+          "sameSystem": true
+        },
+        {
+          "source": [
+            "windows"
+          ],
+          "code": [
+            "129",
+            "153"
+          ],
+          "label": "disk requests timed out in the guest",
+          "withinMinutes": 15,
+          "order": "after",
+          "provider": "^(?!.*(Time-Service|Kernel-Boot|GroupPolicy)).*$",
+          "sameSystem": true
+        },
+        {
+          "source": [
+            "linux"
+          ],
+          "match": "soft lockup|blocked for more than|clocksource",
+          "label": "the Linux guest stalled",
+          "withinMinutes": 15,
+          "order": "after",
+          "sameSystem": true
+        }
+      ],
+      "exclude": [],
+      "weak": true,
+      "explain": "The final phase of a vMotion pauses the VM briefly. Under pressure, that pause can exceed the heartbeat tolerance of a cluster.",
+      "actions": [
+        "Exclude cluster nodes from automatic DRS migrations, or review their automation level.",
+        "Check the bandwidth and latency of the vMotion network."
+      ],
+      "ask": [
+        "vcenter",
+        "cluster"
+      ],
+      "references": [
+        "broadcom-326252"
+      ]
+    },
+    {
+      "id": "vmw-apd",
+      "title": "ESXi host lost every path to a storage device (APD)",
+      "role": "cause",
+      "severity": "CRITICAL",
+      "categories": [
+        "storage",
+        "cluster",
+        "slow",
+        "reboot"
+      ],
+      "sources": [
+        "esxi",
+        "vcenter"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "esxi",
+            "vcenter"
+          ],
+          "match": "all[ -]paths[ -]down|storage\\.apd|\\bAPD\\b"
+        }
+      ],
+      "confirm": [
+        {
+          "source": [
+            "esxi",
+            "vcenter"
+          ],
+          "match": "lost access to volume|APD timeout|All Paths Down Timeout",
+          "label": "a datastore was lost or the APD timeout expired",
+          "withinMinutes": 30
+        },
+        {
+          "source": [
+            "windows",
+            "cluster"
+          ],
+          "code": [
+            "1135"
+          ],
+          "match": "removed from the active failover cluster membership|lost communication",
+          "label": "a cluster node was removed",
+          "withinMinutes": 15,
+          "order": "after"
+        },
+        {
+          "source": [
+            "sql"
+          ],
+          "code": [
+            "19407",
+            "19419",
+            "19421"
+          ],
+          "match": "lease .*(expired|timeout)|did not receive a process event signal",
+          "label": "the availability group lease expired",
+          "withinMinutes": 15,
+          "order": "after"
+        },
+        {
+          "source": [
+            "windows"
+          ],
+          "code": [
+            "129",
+            "153"
+          ],
+          "label": "disk requests timed out in the guest",
+          "withinMinutes": 15,
+          "order": "after",
+          "provider": "^(?!.*(Time-Service|Kernel-Boot|GroupPolicy)).*$"
+        },
+        {
+          "source": [
+            "linux"
+          ],
+          "match": "soft lockup|blocked for more than|clocksource",
+          "label": "the Linux guest stalled",
+          "withinMinutes": 15,
+          "order": "after"
+        }
+      ],
+      "exclude": [],
+      "weak": false,
+      "explain": "With no path available, I/O waits until the device returns or the APD timeout expires. The VMs on that datastore stop responding.",
+      "actions": [
+        "Check the SAN / iSCSI switches, HBAs and array controllers at that time.",
+        "Confirm on how many hosts it happened: one host points to its adapter, several point to the array or fabric."
+      ],
+      "ask": [
+        "esxi",
+        "vcenter"
+      ],
+      "references": [
+        "broadcom-318712",
+        "broadcom-310620"
+      ]
+    },
+    {
+      "id": "vmw-pdl",
+      "title": "The array reported a device as permanently lost (PDL)",
+      "role": "cause",
+      "severity": "CRITICAL",
+      "categories": [
+        "storage",
+        "reboot"
+      ],
+      "sources": [
+        "esxi",
+        "vcenter"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "esxi",
+            "vcenter"
+          ],
+          "match": "permanently inaccessible|PERM LOSS|permanent(ly)? device loss|device is permanently unavailable|0x5 0x25 0x0"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "The array answered that the LUN no longer exists for this host (unmapped, deleted or with a failure).",
+      "actions": [
+        "Check changes in the LUN mapping or masking on the array.",
+        "Do not rescan or reboot before confirming the state of the LUN on the array."
+      ],
+      "ask": [
+        "esxi"
+      ],
+      "references": [
+        "broadcom-318712"
+      ]
+    },
+    {
+      "id": "vmw-storage-latency",
+      "title": "Storage latency increased on the ESXi host or datastore",
+      "role": "cause",
+      "severity": "WARN",
+      "categories": [
+        "storage",
+        "slow",
+        "cluster"
+      ],
+      "sources": [
+        "esxi",
+        "vcenter"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "esxi"
+          ],
+          "match": "performance has deteriorated"
+        },
+        {
+          "source": [
+            "vcenter"
+          ],
+          "code": [
+            "METRIC"
+          ],
+          "match": "peak.*latency"
+        }
+      ],
+      "confirm": [
+        {
+          "source": [
+            "esxi",
+            "vcenter"
+          ],
+          "match": "lost access to volume",
+          "label": "access to the volume was lost",
+          "withinMinutes": 15
+        },
+        {
+          "source": [
+            "windows"
+          ],
+          "code": [
+            "129",
+            "153"
+          ],
+          "label": "the guest reported disk timeouts",
+          "withinMinutes": 10,
+          "provider": "^(?!.*(Time-Service|Kernel-Boot|GroupPolicy)).*$"
+        },
+        {
+          "source": [
+            "sql"
+          ],
+          "code": [
+            "833"
+          ],
+          "match": "longer than 15 seconds",
+          "label": "SQL Server reported I/O over 15 seconds",
+          "withinMinutes": 10
+        },
+        {
+          "source": [
+            "windows",
+            "cluster"
+          ],
+          "code": [
+            "1135"
+          ],
+          "match": "removed from the active failover cluster membership|lost communication",
+          "label": "a cluster node was removed",
+          "withinMinutes": 15,
+          "order": "after"
+        },
+        {
+          "source": [
+            "sql"
+          ],
+          "code": [
+            "19407",
+            "19419",
+            "19421"
+          ],
+          "match": "lease .*(expired|timeout)|did not receive a process event signal",
+          "label": "the availability group lease expired",
+          "withinMinutes": 15,
+          "order": "after"
+        }
+      ],
+      "exclude": [],
+      "weak": false,
+      "explain": "The storage took much longer than usual to answer. It can be the array, the path, or a workload that saturates the datastore.",
+      "actions": [
+        "Compare with other VMs on the same datastore at that time.",
+        "Ask the storage team for array latency and queue depth in the window.",
+        "Check the backups and scans that were running."
+      ],
+      "ask": [
+        "esxi",
+        "vcenter",
+        "win"
+      ],
+      "references": [
+        "broadcom-318927"
+      ]
+    },
+    {
+      "id": "vmw-lost-volume",
+      "title": "ESXi host lost access to a VMFS volume",
+      "role": "cause",
+      "severity": "CRITICAL",
+      "categories": [
+        "storage",
+        "slow",
+        "cluster"
+      ],
+      "sources": [
+        "esxi",
+        "vcenter"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "esxi",
+            "vcenter"
+          ],
+          "match": "lost access to volume"
+        }
+      ],
+      "confirm": [
+        {
+          "source": [
+            "esxi"
+          ],
+          "match": "performance has deteriorated|all paths down|state in doubt|failed H:0x",
+          "label": "path or latency errors on the same host",
+          "withinMinutes": 15
+        }
+      ],
+      "exclude": [],
+      "weak": false,
+      "explain": "The heartbeat that the host writes on the datastore did not complete in time, so the volume was marked offline.",
+      "actions": [
+        "Match the time with path changes and latency in vmkernel.log.",
+        "Check HBA firmware and driver against the compatibility guide."
+      ],
+      "ask": [
+        "esxi"
+      ],
+      "references": [
+        "broadcom-318897"
+      ]
+    },
+    {
+      "id": "vmw-psod",
+      "title": "ESXi host stopped with a purple diagnostic screen (PSOD)",
+      "role": "cause",
+      "severity": "CRITICAL",
+      "categories": [
+        "reboot"
+      ],
+      "sources": [
+        "esxi",
+        "vcenter"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "esxi",
+            "vcenter"
+          ],
+          "match": "\\bPSOD\\b|purple (diagnostic )?screen|machine check exception|#PF exception|#GP exception|coredump"
+        }
+      ],
+      "confirm": [
+        {
+          "source": [
+            "vcenter"
+          ],
+          "match": "vSphere HA (restarted|initiated)|not responding",
+          "label": "vCenter lost the host or HA restarted VMs",
+          "withinMinutes": 30
+        }
+      ],
+      "exclude": [],
+      "weak": false,
+      "explain": "The hypervisor stopped because of a hardware or software failure, and every VM on the host went down.",
+      "actions": [
+        "Keep the screenshot and the core dump before anything else.",
+        "With Machine Check Exception, open a case with the hardware vendor.",
+        "Check BIOS, firmware and driver versions."
+      ],
+      "ask": [
+        "esxi",
+        "vcenter"
+      ],
+      "references": [
+        "broadcom-343033",
+        "broadcom-372284"
+      ]
+    },
+    {
+      "id": "vmw-ha-restart",
+      "title": "vSphere HA restarted the VM on another host",
+      "role": "symptom",
+      "severity": "CRITICAL",
+      "categories": [
+        "reboot"
+      ],
+      "sources": [
+        "vcenter"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "vcenter"
+          ],
+          "match": "vSphere HA (restarted|initiated)|restarted virtual machine|HA.{0,20}failover"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "HA acts when a host fails, is isolated or loses its storage. It explains the restart of the VM, not why the host failed.",
+      "actions": [
+        "Find out what happened to the original host: network isolation, storage or PSOD."
+      ],
+      "ask": [
+        "esxi",
+        "vcenter"
+      ],
+      "references": [
+        "broadcom-316525",
+        "broadcom-324992"
+      ]
+    },
+    {
+      "id": "vmw-host-network",
+      "title": "ESXi host lost network uplinks or stopped responding",
+      "role": "cause",
+      "severity": "CRITICAL",
+      "categories": [
+        "network",
+        "reboot",
+        "cluster"
+      ],
+      "sources": [
+        "vcenter",
+        "esxi"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "vcenter",
+            "esxi"
+          ],
+          "match": "uplink redundancy|lost (network|uplink)|vmnic\\d+.{0,40}(link )?(is )?down|link state.{0,20}down|host connection failure|host.{0,60}not responding|FDMUnreachable"
+        }
+      ],
+      "confirm": [
+        {
+          "source": [
+            "vcenter"
+          ],
+          "match": "vSphere HA (restarted|initiated)",
+          "label": "HA restarted VMs",
+          "withinMinutes": 20,
+          "order": "after"
+        },
+        {
+          "source": [
+            "windows",
+            "cluster"
+          ],
+          "code": [
+            "1135"
+          ],
+          "match": "removed from the active failover cluster membership|lost communication",
+          "label": "a cluster node was removed",
+          "withinMinutes": 15,
+          "order": "after"
+        }
+      ],
+      "exclude": [],
+      "weak": false,
+      "explain": "The host lost its physical links or its management network. HA may declare it dead even while the VMs keep running.",
+      "actions": [
+        "Check the switch ports and any network change at that time.",
+        "Confirm that the management network has two uplinks on different switches."
+      ],
+      "ask": [
+        "vcenter",
+        "esxi"
+      ],
+      "references": [
+        "broadcom-438264",
+        "broadcom-324992"
+      ]
+    }
+  ]
+}

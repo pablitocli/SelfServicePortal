@@ -1,0 +1,4 @@
+"Time";"Job";"Status";"Message"
+"01/12/2026 00:30:01";"Backup SQL";"Success";"Creating VM snapshot"
+"01/12/2026 00:40:50";"Backup SQL";"Success";"Removing VM snapshot"
+"13/12/2026 00:40:50";"Backup SQL";"Failed";"NFC storage connection is unavailable. Storage: [stg:datastore-1]"

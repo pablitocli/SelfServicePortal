@@ -1,0 +1,156 @@
+{
+  "rules": [
+    {
+      "id": "lnx-oom",
+      "title": "Linux killed a process because it ran out of memory (OOM)",
+      "role": "cause",
+      "severity": "CRITICAL",
+      "categories": [
+        "slow",
+        "reboot"
+      ],
+      "sources": [
+        "linux"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "linux"
+          ],
+          "match": "out of memory|oom-kill|oom_reaper|killed process \\d+"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "The kernel chose a process and ended it to free memory. The killed process is not always the one that consumed it.",
+      "actions": [
+        "Read the memory table that the kernel wrote with the event.",
+        "Check the memory limits of the service and the size of the swap."
+      ],
+      "ask": [
+        "linux"
+      ],
+      "references": [
+        "rhel-oom"
+      ]
+    },
+    {
+      "id": "lnx-panic",
+      "title": "The Linux kernel failed (panic or BUG)",
+      "role": "cause",
+      "severity": "CRITICAL",
+      "categories": [
+        "reboot"
+      ],
+      "sources": [
+        "linux"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "linux"
+          ],
+          "match": "kernel panic|kernel BUG at|Oops:|general protection fault"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "A kernel or driver failure. Without a crash dump there is usually not enough data to find the cause.",
+      "actions": [
+        "Check whether there is a dump in /var/crash and enable kdump if there is none.",
+        "Compare the running kernel with the published fixes."
+      ],
+      "ask": [
+        "linux"
+      ],
+      "references": [
+        "ubuntu-kdump",
+        "almalinux-errata"
+      ]
+    },
+    {
+      "id": "lnx-disk-error",
+      "title": "Disk errors or file system in read-only mode on Linux",
+      "role": "cause",
+      "severity": "CRITICAL",
+      "categories": [
+        "storage",
+        "slow"
+      ],
+      "sources": [
+        "linux"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "linux"
+          ],
+          "match": "I/O error|remount\\w* .{0,40}read-only|EXT4-fs error|XFS .{0,60}(shut ?down|error)|rejecting I/O to offline device"
+        }
+      ],
+      "confirm": [
+        {
+          "source": [
+            "esxi",
+            "vcenter"
+          ],
+          "match": "performance has deteriorated|lost access to volume|all paths down|peak.*latency",
+          "label": "the ESXi host saw a storage problem",
+          "withinMinutes": 15
+        }
+      ],
+      "exclude": [],
+      "weak": false,
+      "explain": "The kernel could not complete disk operations. On a VM, the origin is usually the datastore.",
+      "actions": [
+        "Check the ESXi host and datastore at the same time.",
+        "Do not remount as writable before checking the file system."
+      ],
+      "ask": [
+        "linux",
+        "esxi"
+      ],
+      "references": [
+        "broadcom-318927"
+      ]
+    },
+    {
+      "id": "lnx-stall",
+      "title": "The Linux server stopped responding for seconds (lockup)",
+      "role": "symptom",
+      "severity": "WARN",
+      "categories": [
+        "slow",
+        "cluster"
+      ],
+      "sources": [
+        "linux"
+      ],
+      "trigger": [
+        {
+          "source": [
+            "linux"
+          ],
+          "match": "soft lockup|hard lockup|blocked for more than \\d+ seconds|rcu.{0,30}stall"
+        }
+      ],
+      "confirm": [],
+      "exclude": [],
+      "weak": false,
+      "explain": "The CPU or the disk did not answer for several seconds. On a VM it usually means a pause, CPU contention or slow storage.",
+      "actions": [
+        "Check CPU ready, snapshots and vMotion of the VM at that time."
+      ],
+      "ask": [
+        "linux",
+        "vcenter"
+      ],
+      "references": [
+        "broadcom-326252",
+        "ubuntu-kdump"
+      ]
+    }
+  ]
+}

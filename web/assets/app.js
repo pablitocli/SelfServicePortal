@@ -183,6 +183,7 @@
     if (s && (s.mustChangePassword || s.mfaEnrollRequired) && location.hash !== '#/account') { location.hash = '#/account'; return; }
     const parts = (location.hash || '#/catalog').slice(2).split('/');
     const [r, id] = parts;
+    const seq = state.nav = (state.nav || 0) + 1;
     try {
       switch (r) {
         case 'item':      setActive('catalog');   return await viewItem(decodeURIComponent(id), parts[2] === 'from' ? decodeURIComponent(parts[3] || '') : '');
@@ -192,10 +193,14 @@
         case 'admin':     setActive('admin');     return await viewAdmin(parts.slice(1).map(decodeURIComponent));
         case 'account':   setActive('account');   return await viewAccount();
         case 'migration': setActive('migration'); return await viewMigration(parts.slice(1).map(decodeURIComponent));
+        case 'rca':       setActive('rca');       return await viewRca(parts.slice(1).map(decodeURIComponent));
         default:          setActive('catalog');   return await viewCatalog();
       }
     } catch (e) {
       app.innerHTML = `<div class="alert alert-err">${esc(e.message)}</div>`;
+    } finally {
+      // A slow view that ends after a newer one has painted over it: draw the current page again.
+      if (seq === state.nav) state.navDone = seq; else if (state.navDone === state.nav) route(true);
     }
   }
 
@@ -648,8 +653,7 @@
     document.querySelectorAll('#nav [data-role]').forEach((a) => a.classList.toggle('hidden', !hasRole(a.dataset.role)));
     const ver = document.getElementById('portalVersion');
     if (ver && me.portal && me.portal.version) ver.textContent = ` \u00b7 v${me.portal.version}`;
-    const migLink = document.querySelector('#nav [data-feature="migration"]');
-    if (migLink) migLink.classList.toggle('hidden', !(me.features && me.features.migration));
+    document.querySelectorAll('#nav [data-feature]').forEach((a) => a.classList.toggle('hidden', !(me.features && me.features[a.dataset.feature])));
     const adminLink = document.querySelector('#nav [data-perm]');
     if (adminLink) adminLink.classList.toggle('hidden', !(me.permissions || []).length);
   }
@@ -658,6 +662,12 @@
   async function viewMigration(args) {
     if (!window.PortalMigration) throw new Error('Migration module not loaded.');
     return window.PortalMigration.view(app, args);
+  }
+
+  /* ---------------- root cause analysis (web/assets/rca.js) ---------------- */
+  async function viewRca(args) {
+    if (!window.PortalRca) throw new Error('RCA module not loaded.');
+    return window.PortalRca.view(app, args);
   }
 
   /* ---------------- admin (web/assets/admin.js) ---------------- */
